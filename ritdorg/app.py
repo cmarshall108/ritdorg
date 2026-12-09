@@ -580,7 +580,7 @@ def get_parallel_verses(book, chapter):
 @app.route('/api/search')
 def search_bible():
     """
-    Full-text search across cached Bible translations.
+    Full-text search across cached translations or explicitly selected XML translations.
 
     Query params:
         q            – search term (required, min 2 chars)
@@ -601,8 +601,12 @@ def search_bible():
     if translations_param == 'all':
         search_translations = list(bible_fetcher.TRANSLATION_SOURCES.keys())
     else:
-        search_translations = [t.strip() for t in translations_param.split(',')
-                               if t.strip() in bible_fetcher.TRANSLATION_SOURCES]
+        requested = (name.strip() for name in translations_param.split(','))
+        search_translations = [
+            name for name in requested
+            if name in bible_fetcher.TRANSLATION_SOURCES
+            or bible_xml.resolve_translation(name) is not None
+        ]
         if not search_translations:
             search_translations = list(bible_fetcher.TRANSLATION_SOURCES.keys())
 
@@ -612,25 +616,29 @@ def search_bible():
     is_hebrew_query = any('\u0590' <= ch <= '\u05FF' for ch in query)
 
     for translation in search_translations:
+        use_xml = translation not in bible_fetcher.TRANSLATION_SOURCES
         trans_dir = os.path.join(bible_fetcher.CACHE_DIR, translation.lower())
-        if not os.path.isdir(trans_dir):
+        if not use_xml and not os.path.isdir(trans_dir):
             continue
 
         for book_name, info in ALL_BOOKS.items():
             slug = info["slug"]
             book_dir = os.path.join(trans_dir, slug)
-            if not os.path.isdir(book_dir):
+            if not use_xml and not os.path.isdir(book_dir):
                 continue
 
             for ch in range(1, info["chapters"] + 1):
-                chapter_file = os.path.join(book_dir, f"{ch}.json")
-                if not os.path.exists(chapter_file):
-                    continue
-                try:
-                    with open(chapter_file, "r", encoding="utf-8") as fh:
-                        verses = json.load(fh)
-                except Exception:
-                    continue
+                if use_xml:
+                    verses = bible_xml.get_verses(translation, book_name, ch)
+                else:
+                    chapter_file = os.path.join(book_dir, f"{ch}.json")
+                    if not os.path.exists(chapter_file):
+                        continue
+                    try:
+                        with open(chapter_file, "r", encoding="utf-8") as fh:
+                            verses = json.load(fh)
+                    except Exception:
+                        continue
 
                 # A malformed cache file may not be a {verse: text} dict.
                 if not isinstance(verses, dict):
