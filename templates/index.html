@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <link rel="manifest" href="{{ url_for('static', filename='manifest.json') }}">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     {% set seo_title = "Interactive Bible Reader" %}
     {% set seo_description = "RITDorg is a free interactive Bible reader from Rivers In The Desert: read, listen, search and study Scripture in 200+ translations with Hebrew & Greek lexicons, parallel text, verse-by-verse audio and free Hebrew lessons." %}
@@ -50,10 +51,10 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;500;600;700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;0,8..60,700;1,8..60,400;1,8..60,600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='7') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='8') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/study.css') }}">
 </head>
-<body>
+<body class="bible-reader">
     <!-- Mobile Top Bar (visible on small screens) -->
     <div class="mobile-top-bar">
         <button class="mobile-menu-toggle" id="mobileMenuToggle" aria-label="Toggle menu" aria-expanded="false">
@@ -246,6 +247,7 @@
 
     <!-- Main Content -->
     <main class="main-content">
+        <div class="sidebar-backdrop" id="sidebarBackdrop" aria-hidden="true"></div>
         <!-- Sidebar -->
         <aside class="sidebar" id="sidebar">
             <button class="sidebar-toggle" id="sidebarToggle" title="Toggle Sidebar" aria-label="Toggle sidebar">
@@ -267,7 +269,7 @@
                 </div>
                 <div class="search-options">
                     <select id="searchTranslation" class="styled-select mini">
-                        <option value="all">All Translations</option>
+                        <option value="all">Core translations</option>
                         {% for trans in translations %}
                         <option value="{{ trans }}">{{ trans }}</option>
                         {% endfor %}
@@ -642,9 +644,6 @@
     <!-- Toast Notifications -->
     <div class="toast-container" id="toastContainer"></div>
 
-    <!-- Mobile sidebar backdrop -->
-    <div class="sidebar-backdrop" id="sidebarBackdrop" aria-hidden="true"></div>
-
     <!-- Tutorial overlay (populated by tutorial.js) -->
     <div class="tutorial-overlay" id="tutorialOverlay" aria-hidden="true">
         <svg class="tutorial-mask" id="tutorialMask" xmlns="http://www.w3.org/2000/svg">
@@ -782,7 +781,10 @@
             </div>
             <div class="modal-body" id="compareBody">
                 <p class="modal-help" id="compareCitation">Loading…</p>
-                <div id="compareList" class="compare-list"></div>
+                <label for="compareFilter">Filter translations</label>
+                <input type="search" id="compareFilter" class="styled-input" placeholder="Translation name">
+                <div id="compareList" class="compare-list" aria-live="polite"></div>
+                <button id="compareMore" class="modal-btn" type="button" hidden>Load more</button>
             </div>
         </div>
     </div>
@@ -799,7 +801,7 @@
     <script>window.RITD_TRANSLATION_LANGUAGES = {{ translation_languages | tojson }};</script>
     <script src="{{ url_for('static', filename='js/userdata.js') }}"></script>
     <script src="{{ url_for('static', filename='js/tooltips.js') }}"></script>
-    <script src="{{ url_for('static', filename='js/app.js', v='9') }}"></script>
+    <script src="{{ url_for('static', filename='js/app.js', v='10') }}"></script>
     <script src="{{ url_for('static', filename='js/study.js') }}"></script>
     <script src="{{ url_for('static', filename='js/tutorial.js') }}"></script>
 

@@ -3,13 +3,20 @@
 {% block content %}
 <h1>Newsletters</h1>
 
-<div class="toolbar">
+<form class="toolbar" method="get" role="search">
+    <input type="search" name="q" value="{{ q }}" aria-label="Search newsletters" placeholder="Newsletter title">
+    <select name="status" aria-label="Publication status">
+        <option value="">All statuses</option>
+        <option value="draft" {% if status == 'draft' %}selected{% endif %}>Draft</option>
+        <option value="published" {% if status == 'published' %}selected{% endif %}>Published</option>
+    </select>
+    <button type="submit" class="btn btn-secondary">Filter</button>
     <a class="btn btn-primary" href="{{ url_for('admin_newsletter_new') }}">+ New newsletter</a>
     <div class="spacer"></div>
     <span style="color:#94a3b8;font-size:0.85rem;">{{ newsletters|length }} total</span>
-</div>
+</form>
 
-<div class="card">
+<div class="card table-scroll">
     {% if newsletters %}
     <table>
         <thead>
@@ -32,11 +39,12 @@
                 <td style="color:#94a3b8;">{{ (n.updated_at or '')[:16].replace('T',' ') }}</td>
                 <td style="color:#94a3b8;">{{ (n.published_at or '—')[:16].replace('T',' ') }}</td>
                 <td style="white-space:nowrap;">
+                    <a class="btn btn-ghost" href="{{ url_for('admin_newsletter_preview', newsletter_id=n.id) }}">Preview</a>
                     {% if n.status == 'published' %}
                     <a class="btn btn-ghost" href="{{ url_for('newsletter_detail', slug=n.slug) }}" target="_blank">View</a>
                     {% endif %}
                     <form method="post" action="{{ url_for('admin_newsletter_delete', newsletter_id=n.id) }}"
-                          onsubmit="return confirm('Delete “{{ n.title|e }}”? This cannot be undone.');"
+                          onsubmit="return confirm('Delete this newsletter permanently?');"
                           style="display:inline;">
                         <button class="btn btn-danger" type="submit">Delete</button>
                     </form>

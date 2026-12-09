@@ -77,8 +77,7 @@
                 {% if n.subtitle %}<p class="newsletter-sub-large">{{ n.subtitle }}</p>{% endif %}
                 <p class="newsletter-date">{{ (n.published_at or n.updated_at)[:10] }}</p>
                 <hr>
-                {# body_html is produced by EasyMDE in the admin editor, so it's
-                   already escaped/sanitized at the markdown layer. #}
+                {% if preview %}<p><strong>Admin preview</strong></p>{% endif %}
                 <div class="newsletter-body">{{ n.body_html|safe }}</div>
             </article>
         </div>

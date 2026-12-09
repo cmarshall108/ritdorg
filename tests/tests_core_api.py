@@ -7,6 +7,7 @@ or
     PYTHONPATH=. python tests/tests_core_api.py
 """
 import os
+import io
 import json
 import asyncio
 import tempfile
@@ -107,6 +108,96 @@ class CoreAPITestCase(unittest.TestCase):
         self.assertIsInstance(data, list)
         self.assertGreater(len(data), 0)
 
+    def test_comparison_paginates_and_reports_only_the_requested_edition(self):
+        first = self.client.get("/api/compare/Genesis/1/1").get_json()
+        self.assertEqual(len(first["results"]), 24)
+        self.assertEqual(first["next_offset"], 24)
+        second = self.client.get("/api/compare/Genesis/1/1?offset=24").get_json()
+        self.assertTrue(second["results"])
+        self.assertTrue(
+            {row["translation"] for row in first["results"]}.isdisjoint(
+                row["translation"] for row in second["results"]
+            )
+        )
+        edition = "HungarianKaroliESK"
+        response = self.client.get(f"/api/compare/Genesis/1/1?q={edition}").get_json()
+        self.assertEqual([row["translation"] for row in response["results"]], [edition])
+        self.assertIn("Kezdetben", response["results"][0]["text"])
+        response = self.client.get(f"/api/compare/Genesis/1/999?q={edition}").get_json()
+        self.assertEqual(response["results"], [{"translation": edition, "text": ""}])
+        response = self.client.get("/api/search", query_string={
+            "translation": edition, "q": "Kezdetben teremtette Isten",
+        }).get_json()
+        self.assertTrue(response["results"])
+        self.assertEqual({row["translation"] for row in response["results"]}, {edition})
+        self.assertEqual(self.client.get("/api/search?q=light&translation=missing").status_code, 400)
+
+    def test_admin_page_publication_uses_a_separate_draft(self):
+        slug = "publication-test"
+        public = f"/pages/{slug}"
+        admin = app.test_client()
+        anonymous = app.test_client()
+        with admin.session_transaction() as session:
+            session[_auth.ADMIN_SESSION_KEY] = True
+
+        edit = admin.post("/admin/pages/new", data={
+            "title": "Publication test", "slug": slug, "body_html": "<p>First draft</p>",
+        }).location
+        self.assertEqual(anonymous.get(public).status_code, 404)
+        self.assertEqual(anonymous.get(edit + "/preview").status_code, 302)
+        preview = admin.get(edit + "/preview")
+        self.assertEqual(preview.headers["Cache-Control"], "no-store")
+        self.assertIn(b"First draft", preview.data)
+
+        published = {"title": "Live", "body_html": "<p>Public text</p><!-- builder metadata -->"}
+        self.assertEqual(admin.post(edit, data={**published, "action": "publish"}).status_code, 302)
+        response = anonymous.get(public)
+        self.assertIn(b"Public text", response.data)
+        self.assertNotIn(b"builder metadata", response.data)
+        self.assertIn(public.encode(), anonymous.get("/sitemap.xml").data)
+        admin.post(edit, data={"title": "Next", "body_html": "<p>Next draft</p>"})
+        self.assertIn(b"Public text", anonymous.get(public).data)
+        self.assertIn(b"Next draft", admin.get(edit + "/preview").data)
+        admin.post(edit, data={**published, "action": "unpublish"})
+        self.assertEqual(anonymous.get(public).status_code, 404)
+        self.assertNotIn(public.encode(), anonymous.get("/sitemap.xml").data)
+
+    def test_newsletters_render_markdown_and_keep_their_public_url(self):
+        admin = app.test_client()
+        with admin.session_transaction() as session:
+            session[_auth.ADMIN_SESSION_KEY] = True
+        edit = admin.post("/admin/newsletters/new", data={
+            "title": "Publishing test bulletin", "body_md": "**Published Markdown**", "action": "publish",
+        }).location
+        public = "/newsletter/publishing-test-bulletin"
+        self.assertIn(b"<strong>Published Markdown</strong>", self.client.get(public).data)
+        admin.post(edit, data={"title": "Updated headline", "body_md": "Latest issue"})
+        self.assertIn(b"Updated headline", self.client.get(public).data)
+
+    def test_admin_video_upload_preserves_existing_files_and_original_extensions(self):
+        admin = app.test_client()
+        with admin.session_transaction() as session:
+            session[_auth.ADMIN_SESSION_KEY] = True
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(appmod, "_video_dir", return_value=directory), \
+                patch.object(appmod.video_transcode, "maybe_transcode_async"):
+            root = Path(directory)
+            (root / "Example.mp4").write_bytes(b"existing")
+            for payload in (b"first", b"second"):
+                self.assertEqual(admin.post("/admin/videos/upload", data={
+                    "video": (io.BytesIO(payload), "Example.MP4"),
+                }).status_code, 302)
+            self.assertEqual((root / "Example.mp4").read_bytes(), b"existing")
+            self.assertEqual((root / "Example_2.mp4").read_bytes(), b"first")
+            self.assertEqual((root / "Example_3.mp4").read_bytes(), b"second")
+            self.assertEqual(len(list(root.iterdir())), 3)
+            (root / "Legacy.M4V").touch()
+            self.assertIn(b"Legacy.M4V", self.client.get("/videos").data)
+            admin.post("/admin/videos/Legacy.M4V/rename", data={"new_name": "Changed.mp4"})
+            self.assertTrue((root / "Legacy.M4V").exists())
+            admin.post("/admin/videos/Legacy.M4V/rename", data={"new_name": "Changed"})
+            self.assertTrue((root / "Changed.m4v").exists())
+
     def test_chapters_endpoint(self):
         r = self.client.get("/api/chapters/Genesis")
         self.assertEqual(r.status_code, 200)
@@ -180,6 +271,16 @@ class CoreAPITestCase(unittest.TestCase):
         if r.status_code == 200:
             data = r.get_json()
             self.assertIsInstance(data, dict)
+
+    def test_hebrew_definition_falls_back_to_strongs_for_an_exact_lemma(self):
+        entry = {"strongs_def": "the first, in place, time, order or rank", "kjv_def": ""}
+        with patch.object(appmod, "_load_hebrew_dict", return_value=({}, {})), \
+                patch.object(appmod.lexicon, "find_lemma", return_value=[entry]) as lookup:
+            response = self.client.get("/api/hebrew/define", query_string={"word": "רֵאשִׁית"})
+        lookup.assert_called_once_with("hebrew", "רֵאשִׁית")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["source"], "strongs")
+        self.assertEqual(response.get_json()["gloss"], entry["strongs_def"])
 
     def test_hebrew_dictionary(self):
         r = self.client.get("/api/hebrew/dictionary")

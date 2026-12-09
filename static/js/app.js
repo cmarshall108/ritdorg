@@ -133,6 +133,7 @@ class BibleReader {
         // Generation counters for in-flight fetches; bumped each call so
         // a stale response can't overwrite the current view.
         this._chapterReqId = 0;
+        this._chapterListReqId = 0;
         this._parallelReqId = 0;
         this._syncReqId = 0;
         this.bindEvents();
@@ -519,6 +520,7 @@ class BibleReader {
             }
         });
 
+        this._syncSidebarBackdrop();
         this._bindScrollStateTracking();
     }
     
@@ -798,9 +800,15 @@ class BibleReader {
     }
     
     async loadChapters(book, selectChapter = 1) {
+        const requestId = ++this._chapterListReqId;
         try {
-            const response = await fetch(`/api/chapters/${book}`);
+            const response = await fetch(`/api/chapters/${encodeURIComponent(book)}`);
+            if (!response.ok) throw new Error('Chapter list request failed');
             const chapters = await response.json();
+            if (requestId !== this._chapterListReqId) return;
+            if (!chapters.length) throw new Error('The book has no chapters');
+            if (!chapters.includes(Number(selectChapter))) selectChapter = chapters[0];
+            selectChapter = Number(selectChapter);
             
             const select = document.getElementById('chapterSelect');
             select.innerHTML = chapters.map(ch => 
@@ -820,31 +828,32 @@ class BibleReader {
             this.currentChapter = selectChapter;
             this.loadChapter(book, selectChapter);
         } catch (error) {
+            if (requestId !== this._chapterListReqId) return;
             console.error('Failed to load chapters:', error);
             this.showToast('Failed to load chapters', 'error');
         }
     }
     
     async loadChapter(book, chapter) {
+        const reqId = ++this._chapterReqId;
         try {
             // Stop any in-progress text-to-speech playback when changing chapter
             if (this.ttsState && this.ttsState !== 'idle') this.stopTTS();
-            const reqId = ++this._chapterReqId;
-            const response = await fetch(`/api/verses/${book}/${chapter}?translation=${this.currentTranslation}`);
+            const requested = this.currentTranslation;
+            const response = await fetch(`/api/verses/${encodeURIComponent(book)}/${chapter}?translation=${encodeURIComponent(requested)}`);
+            if (!response.ok) throw new Error('Chapter request failed');
             const data = await response.json();
             // Bail if a newer chapter request was issued while this one was in flight.
             if (reqId !== this._chapterReqId) {
-                // Drop any pending auto-advance intent from a superseded load so it
-                // doesn't trigger on a subsequent successful chapter load.
-                this._autoplayAfterLoad = false;
                 return;
             }
             // Handle new response format with fallback info
             this.verses = data.verses || data;
+            this._readerTranslation = data.translation || requested;
             
             // Show fallback notice if applicable
             if (data.fallback) {
-                this.showToast(`${data.requested} not available for this passage. Showing ${data.translation}.`, 'info');
+                this.showToast(`${requested} not available for this passage. Showing ${data.translation}.`, 'info');
             }
             
             this.currentBook = book;
@@ -862,6 +871,10 @@ class BibleReader {
             }
             
             this.paginateVerses();
+            if (this.pendingHighlightVerse) {
+                const page = this.pagesContent.findIndex(items => items.includes(Number(this.pendingHighlightVerse)));
+                if (page >= 0) this.currentPage = page - page % 2;
+            }
             this.renderCurrentPages();
             this.updateNavigation();
             this.populateMobileVerseSelect();
@@ -944,6 +957,7 @@ class BibleReader {
             }
 
         } catch (error) {
+            if (reqId !== this._chapterReqId) return;
             console.error('Failed to load verses:', error);
             this.showToast('Failed to load verses', 'error');
             // If we were mid auto-advance, abort it so a stale flag doesn't
@@ -973,8 +987,9 @@ class BibleReader {
         
         document.getElementById('leftVerses').innerHTML = this.renderVerses(leftPage);
         document.getElementById('rightVerses').innerHTML = this.renderVerses(rightPage);
-        this.applyColumnDirection('pageLeft', this.currentTranslation, this.verses);
-        this.applyColumnDirection('pageRight', this.currentTranslation, this.verses);
+        const displayed = this._readerTranslation || this.currentTranslation;
+        this.applyColumnDirection('pageLeft', displayed, this.verses);
+        this.applyColumnDirection('pageRight', displayed, this.verses);
         
         document.getElementById('leftPageNum').textContent = this.currentPage + 1;
         document.getElementById('rightPageNum').textContent = this.currentPage + 2;
@@ -1162,6 +1177,7 @@ class BibleReader {
 
             this.parallelVerses1 = data.translation1.verses;
             this.parallelVerses2 = data.translation2.verses;
+            this._parallelDisplayed = [data.translation1.actual, data.translation2.actual];
             
             // Update header with actual translation (shows fallback if applicable)
             document.getElementById('parallelBookChapter').textContent = `${this.currentBook} ${this.currentChapter}`;
@@ -1297,6 +1313,11 @@ class BibleReader {
     
     // ===== Video Sync =====
     async loadVideoSync() {
+        const book = this.currentBook;
+        const chapter = this.currentChapter;
+        const requestId = this._videoSyncReqId = (this._videoSyncReqId || 0) + 1;
+        const isCurrent = () => requestId === this._videoSyncReqId
+            && book === this.currentBook && chapter === this.currentChapter;
         try {
             // Ensure sync translation options are properly filtered
             this.updateSyncTranslationOptions();
@@ -1307,10 +1328,17 @@ class BibleReader {
             this.recentVerseMatches = [];
             this.verseIndex = null;
             
-            const response = await fetch(`/api/sync/${this.currentBook}/${this.currentChapter}`);
-            this.syncData = await response.json();
+            let syncData = {};
+            try {
+                const response = await fetch(`/api/sync/${encodeURIComponent(book)}/${chapter}`);
+                if (response.ok) syncData = await response.json();
+            } catch {
+                // Chapter text can still be available when the video service is offline.
+            }
+            if (!isCurrent()) return;
+            this.syncData = syncData;
             
-            document.getElementById('syncBookChapter').textContent = `${this.currentBook} ${this.currentChapter}`;
+            document.getElementById('syncBookChapter').textContent = `${book} ${chapter}`;
             document.getElementById('syncColName1').textContent = this.syncTrans1;
             document.getElementById('syncColName2').textContent = this.syncTrans2;
             
@@ -1324,6 +1352,7 @@ class BibleReader {
                 this.lastCaptionText = null;
                 
                 await this.renderSyncText();
+                if (!isCurrent()) return;
                 // If we have an explicit video_id, load it directly for best caption support
                 // Otherwise fall back to playlist-based loading
                 if (videoId && videoId !== 'placeholder_video_id') {
@@ -1357,7 +1386,7 @@ class BibleReader {
                     vBtn.classList.remove('active');
                 }
                 document.getElementById('syncStatusText').textContent = '';
-                this.renderSyncTextNoVideo();
+                await this.renderSyncTextNoVideo();
             }
         } catch (error) {
             console.error('Failed to load sync data:', error);
@@ -1376,6 +1405,7 @@ class BibleReader {
         const data2 = await response2.json();
         if (reqId !== this._syncReqId) return;
         
+        this._syncDisplayed = [data1.translation, data2.translation];
         // Handle new response format
         const verses1 = data1.verses || data1;
         const verses2 = data2.verses || data2;
@@ -1449,6 +1479,7 @@ class BibleReader {
     }
     
     async renderSyncTextNoVideo() {
+        const reqId = ++this._syncReqId;
         // Fetch both translations for display without video
         const [response1, response2] = await Promise.all([
             fetch(`/api/verses/${this.currentBook}/${this.currentChapter}?translation=${this.syncTrans1}`),
@@ -1458,6 +1489,8 @@ class BibleReader {
         const data1 = await response1.json();
         const data2 = await response2.json();
         
+        if (reqId !== this._syncReqId) return;
+        this._syncDisplayed = [data1.translation, data2.translation];
         // Handle new response format
         const verses1 = data1.verses || data1;
         const verses2 = data2.verses || data2;
@@ -3391,17 +3424,15 @@ class BibleReader {
 
     // Determine which translation a word came from based on its container.
     _translationForNode(node) {
-        let n = node;
-        while (n && n !== document.body) {
-            const id = n.id;
-            if (id === 'col1Verses')   return this.parallelTrans1;
-            if (id === 'col2Verses')   return this.parallelTrans2;
-            if (id === 'syncVerses1')  return this.syncTrans1;
-            if (id === 'syncVerses2')  return this.syncTrans2;
-            if (id === 'leftVerses' || id === 'rightVerses') return this.currentTranslation;
-            n = n.parentElement;
+        for (let element = node; element && element !== document.body; element = element.parentElement) {
+            switch (element.id) {
+                case 'col1Verses': return this._parallelDisplayed?.[0] || this.parallelTrans1;
+                case 'col2Verses': return this._parallelDisplayed?.[1] || this.parallelTrans2;
+                case 'syncVerses1': return this._syncDisplayed?.[0] || this.syncTrans1;
+                case 'syncVerses2': return this._syncDisplayed?.[1] || this.syncTrans2;
+            }
         }
-        return this.currentTranslation;
+        return this._readerTranslation || this.currentTranslation;
     }
 
     // ----- Generic word popover (non-Hebrew languages) -----
@@ -3699,19 +3730,7 @@ class BibleReader {
         const book = this.currentBook;
         const chapter = this.currentChapter;
         const verse = parseInt(verseEl.closest('[data-verse]')?.dataset.verse, 10);
-        let translation = this.currentTranslation;
-        // Walk up looking for the container that tells us which translation.
-        let n = verseEl;
-        while (n && n !== document.body) {
-            const id = n.id;
-            if (id === 'col1Verses')      { translation = this.parallelTrans1; break; }
-            if (id === 'col2Verses')      { translation = this.parallelTrans2; break; }
-            if (id === 'syncVerses1')     { translation = this.syncTrans1; break; }
-            if (id === 'syncVerses2')     { translation = this.syncTrans2; break; }
-            if (id === 'leftVerses' || id === 'rightVerses') { translation = this.currentTranslation; break; }
-            n = n.parentElement;
-        }
-        return { book, chapter, verse, translation };
+        return { book, chapter, verse, translation: this._translationForNode(verseEl) };
     }
 
     openVerseActionMenu(verseNumEl) {
@@ -3805,71 +3824,75 @@ class BibleReader {
         overlay.setAttribute('aria-hidden', 'false');
         document.body.classList.add('modal-open');
 
-        // Make sure the catalog is loaded.
-        let trans = (this.allTranslations || []).map(t => (typeof t === 'string' ? t : t.value));
-        if (!trans.length) {
+        this._compareLoad?.abort();
+        const controller = new AbortController();
+        this._compareLoad = controller;
+        const search = document.getElementById('compareFilter');
+        const more = document.getElementById('compareMore');
+        search.value = '';
+        let offset = 0;
+        let latestRequest = 0;
+        const load = async (reset) => {
+            const requestNumber = ++latestRequest;
+            if (reset) {
+                offset = 0;
+                list.replaceChildren();
+            }
+            more.hidden = true;
+            const message = document.createElement('p');
+            message.className = 'compare-loading';
+            message.textContent = 'Loading translations…';
+            list.append(message);
             try {
-                const r = await fetch('/api/translations');
-                if (r.ok) {
-                    const data = await r.json();
-                    trans = Array.isArray(data) ? data : (data.translations || []);
+                const query = new URLSearchParams({ offset, q: search.value.trim() });
+                const response = await fetch(
+                    `/api/compare/${encodeURIComponent(ctx.book)}/${ctx.chapter}/${ctx.verse}?${query}`,
+                    { signal: controller.signal },
+                );
+                if (!response.ok) throw new Error('Comparison request failed');
+                const data = await response.json();
+                if (controller.signal.aborted || requestNumber !== latestRequest) return;
+                message.remove();
+                for (const result of data.results) {
+                    const row = document.createElement('div');
+                    row.className = 'compare-row';
+                    const label = document.createElement('div');
+                    label.className = 'compare-trans';
+                    label.textContent = result.translation;
+                    const text = document.createElement('div');
+                    text.className = 'compare-text';
+                    text.dir = 'auto';
+                    text.textContent = result.text || 'Not available for this verse.';
+                    row.append(label, text);
+                    if (result.text) {
+                        const copy = document.createElement('button');
+                        copy.type = 'button';
+                        copy.className = 'compare-copy';
+                        copy.textContent = '⧉';
+                        copy.setAttribute('aria-label', `Copy ${result.translation} with citation`);
+                        copy.addEventListener('click', () => this._copyToClipboard(this._formatCitation(
+                            ctx.book, ctx.chapter, ctx.verse, result.text, result.translation,
+                        )));
+                        row.append(copy);
+                    }
+                    list.append(row);
                 }
-            } catch {}
-        }
-
-        // Fetch all translations for this chapter in parallel.
-        const results = await Promise.all(trans.map(async (t) => {
-            try {
-                const r = await fetch(`/api/verses/${ctx.book}/${ctx.chapter}?translation=${encodeURIComponent(t)}`);
-                if (!r.ok) return { t, err: true };
-                const data = await r.json();
-                const verses = data.verses || data;
-                const text = verses[ctx.verse] || verses[String(ctx.verse)] || '';
-                return { t, actual: data.translation || t, fallback: !!data.fallback, text };
+                if (!data.results.length) list.textContent = 'No matching translations.';
+                offset = data.next_offset;
+                more.hidden = offset === null;
             } catch {
-                return { t, err: true };
+                if (controller.signal.aborted || requestNumber !== latestRequest) return;
+                message.textContent = 'Could not load translations.';
+                more.hidden = false;
             }
-        }));
-
-        const HEB = /[\u0590-\u05FF]/;
-        list.innerHTML = results.map(r => {
-            if (r.err) {
-                return `
-                    <div class="compare-row compare-row-empty">
-                        <div class="compare-trans">${this._escapeHtml(r.t)}</div>
-                        <div class="compare-text compare-text-empty">Failed to load.</div>
-                    </div>`;
-            }
-            if (!r.text) {
-                return `
-                    <div class="compare-row compare-row-empty">
-                        <div class="compare-trans">${this._escapeHtml(r.t)}</div>
-                        <div class="compare-text compare-text-empty">Not available for this verse.</div>
-                    </div>`;
-            }
-            const isHeb = HEB.test(r.text);
-            const label = r.fallback
-                ? `${this._escapeHtml(r.t)} <span class="compare-fallback">→ ${this._escapeHtml(r.actual)}</span>`
-                : this._escapeHtml(r.t);
-            return `
-                <div class="compare-row">
-                    <div class="compare-trans">${label}</div>
-                    <div class="compare-text"${isHeb ? ' dir="rtl" lang="he"' : ''}>${this._escapeHtml(r.text)}</div>
-                    <button type="button" class="compare-copy" data-trans="${this._escapeHtml(r.actual || r.t)}" data-text="${this._escapeHtml(r.text)}" title="Copy this translation with citation">⧉</button>
-                </div>`;
-        }).join('');
-
-        list.querySelectorAll('.compare-copy').forEach(btn => {
-            btn.addEventListener('click', () => {
-                this._copyToClipboard(this._formatCitation(
-                    ctx.book, ctx.chapter, ctx.verse,
-                    btn.dataset.text, btn.dataset.trans));
-                this.showToast('Copied with citation', 'info');
-            });
-        });
+        };
+        more.onclick = () => load(false);
+        search.oninput = () => load(true);
+        await load(true);
     }
 
     closeCompareModal() {
+        this._compareLoad?.abort();
         const overlay = document.getElementById('compareOverlay');
         if (!overlay) return;
         overlay.classList.remove('active');
@@ -4472,7 +4495,7 @@ class BibleReader {
             if (id === 'syncVerses2' && this.hebrewDisabled) continue;
             const nodes = Array.from(c.querySelectorAll('.sync-verse'));
             if (!nodes.length) continue;
-            const transName = (id === 'syncVerses1') ? this.syncTrans1 : this.syncTrans2;
+            const transName = this._translationForNode(c);
             const lang = this.ttsLangFor(transName);
             return nodes.map(n => ({
                 el: n,
@@ -5482,24 +5505,6 @@ class BibleReader {
         return dp[m][n];
     }
     
-    // Smooth scroll to a verse
-    scrollToVerse(verseNum) {
-        const verse1 = document.querySelector(`#syncVerses1 .sync-verse[data-verse="${verseNum}"]`);
-        const verse2 = document.querySelector(`#syncVerses2 .sync-verse[data-verse="${verseNum}"]`);
-        
-        const scrollOptions = {
-            behavior: 'smooth',
-            block: 'center'
-        };
-        
-        if (verse1) verse1.scrollIntoView(scrollOptions);
-        if (verse2) verse2.scrollIntoView(scrollOptions);
-    }
-    
-
-    
-
-    
     updateTimeDisplay() {
         if (!this.player || !this.isPlayerReady) return;
         
@@ -5525,6 +5530,7 @@ class BibleReader {
         clearBtn.classList.toggle('hidden', query.length === 0);
 
         clearTimeout(this.searchDebounceTimer);
+        this._searchRequest?.abort();
         if (query.length >= 2) {
             this.searchDebounceTimer = setTimeout(() => this.performSearch(), 400);
         } else {
@@ -5541,6 +5547,9 @@ class BibleReader {
         const list = document.getElementById('searchResultsList');
         const countEl = document.getElementById('searchResultsCount');
 
+        this._searchRequest?.abort();
+        const controller = new AbortController();
+        this._searchRequest = controller;
         // Show loading
         container.classList.remove('hidden');
         list.innerHTML = '<div class="search-loading">Searching…</div>';
@@ -5548,11 +5557,12 @@ class BibleReader {
 
         try {
             const url = `/api/search?q=${encodeURIComponent(query)}&translation=${encodeURIComponent(translation)}&limit=100`;
-            const resp = await fetch(url);
+            const resp = await fetch(url, { signal: controller.signal });
             const data = await resp.json();
+            if (controller.signal.aborted) return;
 
             if (data.error) {
-                list.innerHTML = `<div class="search-no-results">${data.error}</div>`;
+                list.textContent = data.error;
                 countEl.textContent = '';
                 return;
             }
@@ -5566,39 +5576,54 @@ class BibleReader {
             countEl.textContent = `${data.count}${data.truncated ? '+' : ''} results`;
 
             list.innerHTML = '';
+            const regex = new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
             data.results.forEach(r => {
-                const item = document.createElement('div');
+                const item = document.createElement('button');
+                item.type = 'button';
                 item.className = 'search-result-item';
                 item.dataset.book = r.book;
                 item.dataset.chapter = r.chapter;
                 item.dataset.verse = r.verse;
 
                 // Highlight the query in the snippet
-                const escapedQuery = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                const regex = new RegExp(`(${escapedQuery})`, 'gi');
-                const highlighted = r.snippet.replace(regex, '<mark>$1</mark>');
+                const highlighted = r.snippet.split(regex).map((piece, i) => {
+                    const safe = this._escapeHtml(piece);
+                    return i % 2 ? `<mark>${safe}</mark>` : safe;
+                }).join('');
 
                 item.innerHTML = `
-                    <div class="search-result-ref">
-                        <span class="search-result-book">${r.book} ${r.chapter}:${r.verse}</span>
-                        <span class="search-result-trans">${r.translation}</span>
-                    </div>
-                    <div class="search-result-text">${highlighted}</div>
+                    <span class="search-result-ref">
+                        <span class="search-result-book">${this._escapeHtml(r.book)} ${r.chapter}:${r.verse}</span>
+                        <span class="search-result-trans">${this._escapeHtml(r.translation)}</span>
+                    </span>
+                    <span class="search-result-text">${highlighted}</span>
                 `;
 
                 item.addEventListener('click', () => {
-                    this.navigateToVerse(r.book, r.chapter, r.verse, query);
+                    this.navigateToVerse(r.book, r.chapter, r.verse, query, r.translation);
                 });
 
                 list.appendChild(item);
             });
         } catch (err) {
+            if (controller.signal.aborted) return;
             list.innerHTML = '<div class="search-no-results">Search failed. Please try again.</div>';
             console.error('Search error:', err);
         }
     }
 
-    navigateToVerse(book, chapter, verse, searchQuery = '') {
+    navigateToVerse(book, chapter, verse, searchQuery = '', translation = '') {
+        if (translation) {
+            const view = this._currentViewName();
+            if (view === 'parallel') this.parallelTrans1 = translation;
+            else if (view === 'video') this.syncTrans1 = translation;
+            else this.currentTranslation = translation;
+            this.updateTranslationOptions();
+        }
+        if (window.matchMedia('(max-width: 900px)').matches) {
+            document.getElementById('sidebar')?.classList.remove('open');
+            this._syncSidebarBackdrop();
+        }
         this.currentBook = book;
         this.currentChapter = chapter;
         this.pendingHighlightVerse = verse;
@@ -5646,11 +5671,20 @@ class BibleReader {
                         const textNodes = [];
                         while (walker.nextNode()) textNodes.push(walker.currentNode);
                         textNodes.forEach(node => {
-                            if (re.test(node.nodeValue)) {
-                                const span = document.createElement('span');
-                                span.innerHTML = node.nodeValue.replace(re, '<mark class="search-term">$1</mark>');
-                                node.parentNode.replaceChild(span, node);
-                            }
+                            const parts = node.nodeValue.split(re);
+                            if (parts.length === 1) return;
+                            const replacement = document.createDocumentFragment();
+                            parts.forEach((part, index) => {
+                                if (index % 2 === 0) {
+                                    replacement.append(part);
+                                } else {
+                                    const mark = document.createElement('mark');
+                                    mark.className = 'search-term';
+                                    mark.textContent = part;
+                                    replacement.append(mark);
+                                }
+                            });
+                            node.replaceWith(replacement);
                         });
                     }
 
@@ -5685,6 +5719,8 @@ class BibleReader {
     }
 
     closeSearch() {
+        clearTimeout(this.searchDebounceTimer);
+        this._searchRequest?.abort();
         document.getElementById('searchResultsContainer').classList.add('hidden');
     }
 
@@ -5781,25 +5817,26 @@ class BibleReader {
     }
 
     scrollToVerse(verseNum) {
-        if (!verseNum) return;
-        const selectors = [
-            `#syncVerses1 .sync-verse[data-verse="${verseNum}"]`,
-            `#syncVerses2 .sync-verse[data-verse="${verseNum}"]`,
-            `#col1Verses .parallel-verse[data-verse="${verseNum}"]`,
-            `.verses .verse[data-verse="${verseNum}"]`
-        ];
-        for (const sel of selectors) {
-            const el = document.querySelector(sel);
-            if (el) {
-                el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                el.classList.add('active');
-                setTimeout(() => el.classList.remove('active'), 1800);
-                return;
-            }
+        const verse = Number(verseNum);
+        if (!Number.isInteger(verse) || verse < 1) return;
+        const view = this._currentViewName();
+        if (view === 'reader') {
+            const page = this.pagesContent.findIndex(items => items.includes(verse));
+            if (page < 0) return;
+            this.currentPage = page - page % 2;
+            this.renderCurrentPages();
+            this.updateNavigation();
+        }
+        const container = document.getElementById(`${view}View`);
+        const matches = container?.querySelectorAll(`[data-verse="${verse}"]`) || [];
+        for (const el of matches) {
+            if (!el.getClientRects().length) continue;
+            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            el.classList.add('active');
+            setTimeout(() => el.classList.remove('active'), 1800);
         }
     }
 
-    
     // ===== Mobile sidebar/menu backdrop =====
     _syncSidebarBackdrop() {
         const backdrop = document.getElementById('sidebarBackdrop');
@@ -5809,6 +5846,10 @@ class BibleReader {
         const sidebarOpen = sidebar && sidebar.classList.contains('open');
         const navOpen = topNav && topNav.classList.contains('open');
         backdrop.classList.toggle('visible', !!(sidebarOpen || navOpen));
+        const toggle = document.getElementById('sidebarToggle');
+        const expanded = window.matchMedia('(max-width: 900px)').matches
+            ? sidebarOpen : sidebar && !sidebar.classList.contains('collapsed');
+        toggle?.setAttribute('aria-expanded', String(Boolean(expanded)));
     }
 
     // ===== User Data: position, bookmarks, notes, highlights =====

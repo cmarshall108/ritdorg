@@ -268,15 +268,24 @@ def init_db() -> None:
                 title         TEXT NOT NULL,
                 body_html     TEXT NOT NULL DEFAULT '',
                 updated_at    TEXT NOT NULL,
-                updated_by    INTEGER REFERENCES users(id) ON DELETE SET NULL
+                updated_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                published_title TEXT,
+                published_html  TEXT,
+                published_at    TEXT
             );
             CREATE INDEX IF NOT EXISTS page_content_slug_idx
                 ON page_content(slug);
             """
         )
+        c.execute("BEGIN IMMEDIATE")
         cols = {r[1] for r in c.execute("PRAGMA table_info(reading_state)").fetchall()}
         if "prefs" not in cols:
             c.execute("ALTER TABLE reading_state ADD COLUMN prefs TEXT")
+        page_columns = {r[1] for r in c.execute("PRAGMA table_info(page_content)")}
+        for column in ("published_title", "published_html", "published_at"):
+            if column not in page_columns:
+                c.execute(f"ALTER TABLE page_content ADD COLUMN {column} TEXT")
+
 
 
 # ---------------------------------------------------------------------------
@@ -789,19 +798,14 @@ def slugify(text: str) -> str:
     return base[:80] or "untitled"
 
 
-def _unique_slug(base: str, existing_id: Optional[int] = None) -> str:
-    base = slugify(base)
+def _unique_slug(connection, title: str) -> str:
+    base = slugify(title)
     candidate = base
-    n = 2
-    with _connect() as c:
-        while True:
-            row = c.execute(
-                "SELECT id FROM newsletters WHERE slug = ?", (candidate,),
-            ).fetchone()
-            if not row or (existing_id is not None and row["id"] == existing_id):
-                return candidate
-            candidate = f"{base}-{n}"
-            n += 1
+    number = 2
+    while connection.execute("SELECT 1 FROM newsletters WHERE slug = ?", (candidate,)).fetchone():
+        candidate = f"{base}-{number}"
+        number += 1
+    return candidate
 
 
 def list_newsletters(status: Optional[str] = None) -> list[dict]:
@@ -854,11 +858,12 @@ def create_newsletter(
     publish: bool = False,
 ) -> int:
     title = (title or "Untitled").strip() or "Untitled"
-    slug = _unique_slug(title)
     now = _now_iso()
     published_at = now if publish else None
     status = "published" if publish else "draft"
     with _connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        slug = _unique_slug(c, title)
         cur = c.execute(
             "INSERT INTO newsletters(slug, title, subtitle, body_md, body_html, "
             "status, created_at, updated_at, published_at) "
@@ -882,9 +887,6 @@ def update_newsletter(
     if title is not None:
         title = title.strip() or "Untitled"
         fields.append("title = ?"); params.append(title)
-        # Re-slug from the new title so URLs stay readable.
-        new_slug = _unique_slug(title, existing_id=newsletter_id)
-        fields.append("slug = ?"); params.append(new_slug)
     if subtitle is not None:
         fields.append("subtitle = ?")
         params.append(subtitle.strip() or None)
@@ -979,67 +981,37 @@ def generate_verse_of_the_day(date_str: Optional[str] = None) -> Optional[dict]:
     Returns:
         Dict with book, chapter, verse, translation, computed_date
     """
+    from . import bible_xml
     from .bible_data import ALL_BOOKS
 
-    if date_str is None:
-        date_str = _utcnow().strftime("%Y-%m-%d")
-    
-    # Check if already computed
+    date_str = _utcnow().strftime("%Y-%m-%d") if date_str is None else date_str
+    try:
+        day = datetime.strptime(date_str, "%Y-%m-%d")
+    except (ValueError, TypeError):
+        return None
+
     existing = get_verse_of_the_day(date_str)
     if existing:
-        return existing
-    
-    # Parse date to get day of year
-    try:
-        dt = datetime.strptime(date_str, "%Y-%m-%d")
-        day_of_year = dt.timetuple().tm_yday  # 1-366
-    except (ValueError, AttributeError):
-        return None
-    
-    # Convert to a pseudo-random index based on day of year
-    # Total chapters in Bible: ~1189
-    books_list = list(ALL_BOOKS.items())
-    total_chapters = sum(b["chapters"] for _, b in books_list)
-    
-    # Use day number as seed for deterministic selection
-    verse_index = (day_of_year * 1009) % total_chapters  # prime multiplier
-    
-    # Find the book and chapter that corresponds to this index
-    current = 0
-    selected_book = None
-    selected_chapter = None
-    for book_name, info in books_list:
-        if current + info["chapters"] > verse_index:
-            selected_book = book_name
-            selected_chapter = (verse_index - current) + 1
+        verses = bible_xml.get_verses(existing["translation"], existing["book"], existing["chapter"])
+        if verses and existing["verse"] in verses:
+            return existing
+
+    day_number = day.toordinal()
+    chapter_index = (day_number * 1009) % sum(info["chapters"] for info in ALL_BOOKS.values())
+    for book, info in ALL_BOOKS.items():
+        if chapter_index < info["chapters"]:
+            chapter = chapter_index + 1
             break
-        current += info["chapters"]
-    
-    if not selected_book or not selected_chapter:
-        # Fallback to first book
-        selected_book = "Matthew"
-        selected_chapter = 1
-    
-    # For verse, use a simple random selection within the chapter
-    # We'll just pick a verse based on the hour (for some variation)
-    hour = dt.hour
-    # Assume most chapters have 20-100 verses; use modulo with a prime
-    selected_verse = ((hour * 1009) % 50) + 1
-    
-    # Store it
-    success = set_verse_of_the_day(
-        date_str, selected_book, selected_chapter, selected_verse, "NIV"
-    )
-    
-    if success:
-        return {
-            "book": selected_book,
-            "chapter": selected_chapter,
-            "verse": selected_verse,
-            "translation": "NIV",
-            "computed_date": date_str,
-        }
-    return None
+        chapter_index -= info["chapters"]
+
+    translation = "NIV"
+    verses = bible_xml.get_verses(translation, book, chapter)
+    if not verses:
+        return None
+    verse = sorted(verses)[(day_number * 1013) % len(verses)]
+    if not set_verse_of_the_day(date_str, book, chapter, verse, translation):
+        return None
+    return dict(book=book, chapter=chapter, verse=verse, translation=translation, computed_date=date_str)
 
 
 # ---------------------------------------------------------------------------
@@ -1050,7 +1022,9 @@ def list_pages() -> list[dict]:
     """Return all editable pages with their metadata."""
     with _connect() as c:
         rows = c.execute(
-            "SELECT id, slug, title, updated_at FROM page_content "
+            "SELECT id, slug, title, updated_at, published_at, "
+            "(published_title IS NOT NULL AND (title != published_title OR body_html != published_html)) AS unpublished_changes "
+            "FROM page_content "
             "ORDER BY slug",
         ).fetchall()
         return [dict(r) for r in rows]
@@ -1060,47 +1034,54 @@ def get_page_content(slug: str) -> Optional[dict]:
     """Get the content of a page by slug."""
     with _connect() as c:
         row = c.execute(
-            "SELECT id, slug, title, body_html, updated_at FROM page_content "
+            "SELECT id, slug, title, body_html, updated_at, published_at "
+            "FROM page_content "
             "WHERE slug = ?",
             (slug,),
         ).fetchone()
         return dict(row) if row else None
 
 
-def set_page_content(slug: str, title: str, body_html: str, user_id: Optional[int] = None) -> bool:
-    """Create or update page content.
-    
-    Args:
-        slug: URL-friendly page slug (e.g., 'services', 'contact')
-        title: Human-readable page title
-        body_html: Full HTML content
-        user_id: ID of user making the edit (for audit trail)
-    
-    Returns:
-        True if successful, False otherwise
-    """
-    now = _now_iso()
+def get_published_page(slug: str) -> Optional[dict]:
     with _connect() as c:
-        try:
-            existing = c.execute(
-                "SELECT id FROM page_content WHERE slug = ?", (slug,)
-            ).fetchone()
-            if existing:
+        row = c.execute(
+            "SELECT slug, published_title AS title, published_html AS body_html, published_at "
+            "FROM page_content WHERE slug = ? AND published_at IS NOT NULL", (slug,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def set_page_content(
+    slug: str, title: str, body_html: str, user_id: Optional[int] = None,
+    *, action: str = "save", create: bool = False,
+) -> bool:
+    now = _now_iso()
+    try:
+        with _connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            if create and c.execute("SELECT 1 FROM page_content WHERE slug = ?", (slug,)).fetchone():
+                return False
+            c.execute(
+                "INSERT INTO page_content(slug, title, body_html, updated_at, updated_by) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(slug) DO UPDATE SET "
+                "title=excluded.title, body_html=excluded.body_html, "
+                "updated_at=excluded.updated_at, updated_by=excluded.updated_by",
+                (slug, title, body_html, now, user_id),
+            )
+            if action == "publish":
                 c.execute(
-                    "UPDATE page_content SET title=?, body_html=?, updated_at=?, updated_by=? "
-                    "WHERE slug=?",
-                    (title, body_html, now, user_id, slug),
+                    "UPDATE page_content SET published_title=title, published_html=body_html, "
+                    "published_at=? WHERE slug=?", (now, slug),
                 )
-            else:
+            elif action == "unpublish":
                 c.execute(
-                    "INSERT INTO page_content(slug, title, body_html, updated_at, updated_by) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (slug, title, body_html, now, user_id),
+                    "UPDATE page_content SET published_title=NULL, published_html=NULL, "
+                    "published_at=NULL WHERE slug=?", (slug,),
                 )
             return True
-        except Exception as exc:  # pragma: no cover
-            logger.warning("set_page_content failed for %s: %s", slug, exc)
-            return False
+    except sqlite3.Error:
+        logger.exception("Could not save page %s", slug)
+        return False
 
 
 def init_default_pages() -> None:
@@ -1142,15 +1123,11 @@ def init_default_pages() -> None:
     
     with _connect() as c:
         for slug, data in default_pages.items():
-            existing = c.execute(
-                "SELECT id FROM page_content WHERE slug = ?", (slug,)
-            ).fetchone()
-            if not existing:
-                c.execute(
-                    "INSERT INTO page_content(slug, title, body_html, updated_at) "
-                    "VALUES (?, ?, ?, ?)",
-                    (slug, data["title"], data["body_html"], _now_iso()),
-                )
+            c.execute(
+                "INSERT OR IGNORE INTO page_content(slug, title, body_html, updated_at) "
+                "VALUES (?, ?, ?, ?)",
+                (slug, data["title"], data["body_html"], _now_iso()),
+            )
 
 
 def delete_page(slug: str) -> bool:

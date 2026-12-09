@@ -270,9 +270,12 @@
     function maybeAutoStart() {
         let seen = '0';
         try { seen = localStorage.getItem(STORAGE_KEY) || '0'; } catch {}
-        if (seen !== '1') {
-            // Wait a beat so the page lays out and elements have positions.
-            setTimeout(show, 700);
+        if (seen === '1') return;
+        const start = () => setTimeout(show, 700);
+        if ($('emailPrompt')) {
+            document.addEventListener('ritd:email-prompt-closed', start, { once: true });
+        } else {
+            start();
         }
     }
 

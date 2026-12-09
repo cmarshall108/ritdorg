@@ -348,16 +348,20 @@ body {
     padding-top: var(--chrome-height);
     min-height: 100vh;
     min-height: 100dvh;
-    max-height: 100vh;
-    max-height: 100dvh;
-    overflow: hidden;
     position: relative;
     z-index: 1;
     box-sizing: border-box;
 }
 
+.bible-reader .main-content {
+    max-height: 100vh;
+    max-height: 100dvh;
+    overflow: hidden;
+}
+
 .content-wrapper {
     flex: 1;
+    min-width: 0;
     padding: 24px;
     max-width: 800px;
     margin: 0 auto;
@@ -447,6 +451,9 @@ body {
 
 .video-card {
     background: var(--bg-secondary);
+    border: 0;
+    padding: 0;
+    text-align: start;
     border-radius: 14px;
     overflow: hidden;
     box-shadow: var(--shadow-md);
@@ -460,6 +467,7 @@ body {
 }
 
 .video-player-wrap {
+    display: block;
     position: relative;
     width: 100%;
     aspect-ratio: 16 / 9;
@@ -498,6 +506,7 @@ body {
 }
 
 .video-card-info {
+    display: block;
     padding: 14px 16px;
 }
 
@@ -526,25 +535,13 @@ body {
 
 /* Video Lightbox */
 .video-lightbox {
-    position: fixed;
-    inset: 0;
-    z-index: 9999;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.25s ease;
+    background: transparent;
+    border: 0;
+    margin: auto;
+    padding: 0;
 }
 
-.video-lightbox.active {
-    opacity: 1;
-    pointer-events: auto;
-}
-
-.lightbox-backdrop {
-    position: absolute;
-    inset: 0;
+.video-lightbox::backdrop {
     background: rgba(0, 0, 0, 0.85);
 }
 
@@ -850,6 +847,13 @@ body {
 }
 
 .search-result-item {
+    display: block;
+    width: 100%;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
     padding: 10px 12px;
     border-radius: 8px;
     cursor: pointer;
@@ -2811,9 +2815,14 @@ body.focus-reading-mode .video-container {
 }
 
 @media (max-width: 900px) {
+    .sidebar, .sidebar.collapsed {
+        width: var(--sidebar-width);
+        min-width: var(--sidebar-width);
+        max-width: var(--sidebar-width);
+    }
     .sidebar {
         position: fixed;
-        left: -280px;
+        left: calc(-1 * var(--sidebar-width));
         top: var(--header-height);
         height: calc(100vh - var(--header-height));
         height: calc(100dvh - var(--header-height));
@@ -2823,6 +2832,12 @@ body.focus-reading-mode .video-container {
     
     .sidebar.open {
         left: 0;
+    }
+    .sidebar:not(.open) .sidebar-content {
+        visibility: hidden;
+    }
+    .sidebar:not(.open) .sidebar-toggle {
+        transform: translateY(-50%);
     }
     
     .book-3d {
@@ -2866,7 +2881,7 @@ body.focus-reading-mode .video-container {
         display: inline-block;
     }
 
-    .main-content {
+    .bible-reader .main-content {
         padding-top: calc(var(--header-height) + 57px);
     }
 
@@ -2875,7 +2890,7 @@ body.focus-reading-mode .video-container {
         display: flex;
     }
 
-    .top-nav {
+    .bible-reader .top-nav {
         top: calc(var(--header-height) + 57px);
         max-height: 0;
         overflow: hidden;
@@ -2897,11 +2912,15 @@ body.focus-reading-mode .video-container {
         height: calc(100dvh - var(--header-height) - 57px - var(--open-nav-height, 220px) - 16px);
     }
 
-    .nav-container {
+    .bible-reader .nav-container {
         justify-content: flex-start;
         flex-wrap: wrap;
         gap: 6px;
         padding: 12px;
+    }
+
+    body:not(.bible-reader) .nav-container {
+        justify-content: flex-start;
     }
 
     .nav-container::-webkit-scrollbar {

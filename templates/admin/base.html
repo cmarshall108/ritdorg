@@ -19,7 +19,7 @@
         .admin-sidebar nav a.active, .admin-sidebar nav a:hover { background: #1e293b; text-decoration: none; }
         .admin-sidebar .sidebar-foot { margin-top: 32px; padding-top: 16px; border-top: 1px solid #1e293b; }
 
-        .admin-main { flex: 1; padding: 32px; max-width: 1200px; }
+        .admin-main { flex: 1; min-width: 0; padding: 32px; max-width: 1200px; }
         .admin-main h1 { margin: 0 0 24px; font-size: 1.75rem; }
 
         .card { background: #111c33; border: 1px solid #1e293b; border-radius: 10px; padding: 20px; margin-bottom: 20px; }
@@ -69,6 +69,19 @@
         .EasyMDEContainer .CodeMirror-cursor { border-color: #e2e8f0 !important; }
         .editor-statusbar { color: #64748b; }
 
+        .table-scroll { overflow-x: auto; }
+        .card h2 { margin: 0 0 12px; font-size: 1.15rem; }
+        select { padding: 8px; background: #0b1220; color: #e2e8f0; border: 1px solid #334155; border-radius: 6px; }
+        @media (max-width: 760px) {
+            .admin-shell { display: block; }
+            .admin-sidebar { width: auto; padding: 14px; border-right: 0; border-bottom: 1px solid #1e293b; }
+            .admin-sidebar h2 { margin-bottom: 8px; }
+            .admin-sidebar nav { display: flex; flex-wrap: wrap; }
+            .admin-sidebar .sidebar-foot { margin-top: 8px; padding-top: 8px; }
+            .admin-main { padding: 16px; }
+            .admin-main .card:has(table) { overflow-x: auto; }
+        }
+
         .upload-drop {
             border: 2px dashed #334155; border-radius: 10px; padding: 30px; text-align: center;
             background: #0b1220; transition: border-color .15s, background .15s; cursor: pointer;
@@ -91,6 +104,7 @@
             <a href="{{ url_for('admin_pages') }}" class="{% if request.endpoint in ['admin_pages', 'admin_page_edit'] %}active{% endif %}">Pages</a>
             <a href="{{ url_for('admin_newsletters') }}" class="{% if request.endpoint in ['admin_newsletters', 'admin_newsletter_new', 'admin_newsletter_edit'] %}active{% endif %}">Newsletters</a>
             <a href="{{ url_for('admin_videos') }}" class="{% if request.endpoint in ['admin_videos', 'admin_video_upload', 'admin_video_delete', 'admin_video_rename'] %}active{% endif %}">Videos</a>
+            <a href="{{ url_for('admin_translations') }}" class="{% if request.endpoint == 'admin_translations' %}active{% endif %}">Translations</a>
             <a href="{{ url_for('index') }}">&larr; Back to site</a>
         </nav>
         <div class="sidebar-foot">

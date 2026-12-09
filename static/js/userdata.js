@@ -43,14 +43,27 @@ class UserData {
     /** Get the user's last reading position, or null. */
     async getReadingState() {
         const d = await this._json('GET', '/api/me/state');
-        return (d && d.book) ? d : null;
+        try {
+            if (!d) return JSON.parse(localStorage.getItem('ritd-reading-state'));
+            if (d.book) localStorage.setItem('ritd-reading-state', JSON.stringify(d));
+            else localStorage.removeItem('ritd-reading-state');
+        } catch {
+            // Storage can be disabled.
+        }
+        return d?.book ? d : null;
     }
 
     /** Save the current position + optional reader prefs (debounced). */
     saveReadingState(book, chapter, verse, view, prefs) {
+        const state = { book, chapter, verse, view, prefs };
+        try {
+            localStorage.setItem('ritd-reading-state', JSON.stringify(state));
+        } catch {
+            // Storage can be disabled.
+        }
         clearTimeout(this._saveTimer);
         this._saveTimer = setTimeout(() => {
-            this._json('PUT', '/api/me/state', { book, chapter, verse, view, prefs });
+            this._json('PUT', '/api/me/state', state);
         }, 600);
     }
 

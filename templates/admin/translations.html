@@ -1,0 +1,40 @@
+{% extends "admin/base.html" %}
+{% block title %}Translations · Admin{% endblock %}
+{% block content %}
+<h1>Translations</h1>
+<form class="toolbar" method="get" role="search">
+    <input type="search" name="q" value="{{ q }}" aria-label="Search translations" placeholder="Translation picker name">
+    <button type="submit" class="btn btn-secondary">Search</button>
+    <span class="spacer"></span><span>{{ total }} editions</span>
+</form>
+{% if edition %}
+<div class="card table-scroll">
+    <h2>{{ edition.title }}</h2>
+    <p><code>{{ edition.name }}</code></p>
+    {% if edition.readable %}
+    <table>
+        <thead><tr><th>Book</th><th>Chapters</th><th>Verses</th></tr></thead>
+        <tbody>
+        {% for book in edition.books %}
+            <tr><td>{{ book.name }}</td><td>{{ book.chapters }} / {{ book.expected }}</td><td>{{ book.verses }}</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% else %}<p>This edition could not be read or has no verses.</p>{% endif %}
+</div>
+{% endif %}
+<div class="card table-scroll">
+    <table>
+        <thead><tr><th>Picker name</th><th>Coverage</th></tr></thead>
+        <tbody>
+        {% for name in names %}
+            <tr><td>{{ name }}</td><td><a href="{{ url_for('admin_translations', q=q, page=page, edition=name) }}">Inspect</a></td></tr>
+        {% else %}<tr><td colspan="2">No matching translations.</td></tr>{% endfor %}
+        </tbody>
+    </table>
+</div>
+<nav class="toolbar" aria-label="Translation pages">
+    {% if page > 1 %}<a class="btn btn-secondary" href="{{ url_for('admin_translations', q=q, page=page-1) }}">Previous</a>{% endif %}
+    {% if more %}<a class="btn btn-secondary" href="{{ url_for('admin_translations', q=q, page=page+1) }}">Next</a>{% endif %}
+</nav>
+{% endblock %}

@@ -40,6 +40,7 @@ import os
 import pickle
 import re
 import threading
+import tempfile
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
@@ -248,15 +249,23 @@ def _load(translation: str):
         if parsed is None:
             return None
 
-        # Persist for the next process start (best-effort).
+        # Each server process writes its own temporary file before replacement.
+        tmp = None
         try:
             os.makedirs(CACHE_DIR, exist_ok=True)
-            tmp = cache_path + ".tmp"
-            with open(tmp, "wb") as fh:
+            with tempfile.NamedTemporaryFile(dir=CACHE_DIR, delete=False) as fh:
+                tmp = fh.name
                 pickle.dump(parsed, fh, protocol=pickle.HIGHEST_PROTOCOL)
             os.replace(tmp, cache_path)
+            tmp = None
         except OSError as exc:
             logger.warning("Bible cache write failed %s: %s", cache_path, exc)
+        finally:
+            if tmp:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
 
         _store_in_mem(translation, parsed)
         return parsed
@@ -278,6 +287,29 @@ def get_verses(translation: str, book: str, chapter: int) -> dict[int, str] | No
         return None
     # Return a shallow copy so callers can mutate freely.
     return dict(chapter_dict)
+
+
+def describe_translation(translation: str) -> dict | None:
+    """Read the selected edition's metadata and verse coverage for the catalogue."""
+    name = resolve_translation(translation)
+    if not name:
+        return None
+    path = _name_to_path()[name]
+    try:
+        with open(path, "rb") as source:
+            _, root = next(ET.iterparse(source, events=("start",)))
+        title = root.get("translation") or root.get("language") or name
+        parsed = _load(name)
+    except (OSError, ET.ParseError, StopIteration):
+        return {"name": name, "title": name, "books": [], "readable": False}
+    books = []
+    for book, number in BOOK_NUMBER.items():
+        chapters = (parsed or {}).get(number)
+        if chapters:
+            books.append({"name": book, "chapters": len(chapters),
+                          "expected": ALL_BOOKS[book]["chapters"],
+                          "verses": sum(len(verses) for verses in chapters.values())})
+    return {"name": name, "title": title, "books": books, "readable": bool(books)}
 
 
 def has_translation(translation: str) -> bool:

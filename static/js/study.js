@@ -1417,11 +1417,7 @@
     // ---- PWA -----------------------------------------------------------
     function registerPWA() {
         if (!('serviceWorker' in navigator)) return;
-        const link = document.createElement('link');
-        link.rel = 'manifest';
-        link.href = '/static/manifest.json';
-        document.head.appendChild(link);
-        navigator.serviceWorker.register('/static/service-worker.js').catch(() => {});
+        navigator.serviceWorker.register('/service-worker.js').catch(() => {});
     }
 
     // ---- Boot ----------------------------------------------------------

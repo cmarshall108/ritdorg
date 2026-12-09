@@ -14,10 +14,11 @@ from flask import (
     redirect, url_for, session, flash, g, make_response, abort,
     send_from_directory,
 )
-import glob
 import json
 import logging
 import secrets
+import tempfile
+from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 
 # Load .env early so SECRET_KEY, ADMIN_PASS_HASH etc. are available for
@@ -78,6 +79,7 @@ from . import lexicon
 from . import auth
 from . import video_transcode
 from . import study
+from .publishing import clean_page, render_newsletter
 from .learn_align import align_verse, guess_lang, text_dir
 
 logger = logging.getLogger(__name__)
@@ -373,6 +375,13 @@ def index():
     return render_template('index.html', books=books, translations=translations, translation_languages=languages)
 
 
+@app.route('/service-worker.js')
+def service_worker():
+    response = send_from_directory(app.static_folder, 'service-worker.js')
+    response.headers['Cache-Control'] = 'no-cache'
+    return response
+
+
 @app.route('/favicon.ico')
 def favicon():
     return send_from_directory(
@@ -435,6 +444,9 @@ def sitemap_xml():
             'changefreq': 'weekly' if p == '/' else 'monthly',
             'priority': '1.0' if p == '/' else '0.7',
         })
+    for page in auth.list_pages():
+        if page["published_at"] and page["slug"] not in _EDITABLE_ROUTES:
+            urls.append({"loc": root + _page_url(page["slug"]), "changefreq": "monthly", "priority": "0.6"})
     # Newsletter detail pages.
     try:
         for n in auth.list_newsletters(status='published') or []:
@@ -577,14 +589,30 @@ def get_parallel_verses(book, chapter):
         "translation2": {"name": trans2, "actual": actual2, "verses": verses2, "fallback": fallback2}
     })
 
+@app.route('/api/compare/<book>/<int:chapter>/<int:verse>')
+def compare_verse(book, chapter, verse):
+    if book not in ALL_BOOKS or not 1 <= chapter <= ALL_BOOKS[book]["chapters"] or verse < 1:
+        abort(404)
+    query = request.args.get("q", "").strip().casefold()
+    offset = max(0, request.args.get("offset", 0, type=int))
+    names = [name for name in _available_translations() if query in name.casefold()]
+    page = names[offset:offset + 24]
+    results = []
+    for name in page:
+        verses = bible_xml.get_verses(name, book, chapter) or bible_fetcher.get_cached(name, book, chapter) or {}
+        results.append({"translation": name, "text": verses.get(verse, "")})
+    next_offset = offset + len(page)
+    return jsonify(results=results, next_offset=next_offset if next_offset < len(names) else None)
+
+
 @app.route('/api/search')
 def search_bible():
     """
-    Full-text search across cached translations or explicitly selected XML translations.
+    Full-text search across core editions or explicitly selected translations.
 
     Query params:
         q            – search term (required, min 2 chars)
-        translation  – comma-separated list, or 'all' (default: all)
+        translation  – comma-separated list, or 'all' for the core editions
         limit        – max results to return (default: 100)
     """
     query = request.args.get('q', '').strip()
@@ -597,18 +625,19 @@ def search_bible():
     except (TypeError, ValueError):
         limit = 100
 
-    # Determine which translations to search
+    # A broad search covers the core editions. Any catalogue entry can be
+    # searched explicitly without loading every XML source into memory.
     if translations_param == 'all':
-        search_translations = list(bible_fetcher.TRANSLATION_SOURCES.keys())
+        search_translations = dict.fromkeys((*bible_fetcher.TRANSLATION_SOURCES, *NT_TRANSLATIONS))
     else:
         requested = (name.strip() for name in translations_param.split(','))
-        search_translations = [
+        search_translations = dict.fromkeys(
             name for name in requested
             if name in bible_fetcher.TRANSLATION_SOURCES
             or bible_xml.resolve_translation(name) is not None
-        ]
+        )
         if not search_translations:
-            search_translations = list(bible_fetcher.TRANSLATION_SOURCES.keys())
+            return jsonify({"query": query, "error": "Unknown translation.", "results": []}), 400
 
     results = []
     query_lower = query.lower()
@@ -616,29 +645,12 @@ def search_bible():
     is_hebrew_query = any('\u0590' <= ch <= '\u05FF' for ch in query)
 
     for translation in search_translations:
-        use_xml = translation not in bible_fetcher.TRANSLATION_SOURCES
-        trans_dir = os.path.join(bible_fetcher.CACHE_DIR, translation.lower())
-        if not use_xml and not os.path.isdir(trans_dir):
-            continue
-
+        use_xml = bible_xml.resolve_translation(translation) is not None
         for book_name, info in ALL_BOOKS.items():
-            slug = info["slug"]
-            book_dir = os.path.join(trans_dir, slug)
-            if not use_xml and not os.path.isdir(book_dir):
-                continue
-
             for ch in range(1, info["chapters"] + 1):
-                if use_xml:
-                    verses = bible_xml.get_verses(translation, book_name, ch)
-                else:
-                    chapter_file = os.path.join(book_dir, f"{ch}.json")
-                    if not os.path.exists(chapter_file):
-                        continue
-                    try:
-                        with open(chapter_file, "r", encoding="utf-8") as fh:
-                            verses = json.load(fh)
-                    except Exception:
-                        continue
+                verses = bible_xml.get_verses(translation, book_name, ch) if use_xml else None
+                if not verses:
+                    verses = bible_fetcher.get_cached(translation, book_name, ch)
 
                 # A malformed cache file may not be a {verse: text} dict.
                 if not isinstance(verses, dict):
@@ -709,6 +721,13 @@ def get_verse_of_the_day():
     include_text = request.args.get('include_text', 'false').lower() in ('true', '1', 'yes')
     
     # Generate/fetch the verse of the day
+    if date_str is not None:
+        from datetime import date
+        try:
+            if date.fromisoformat(date_str).isoformat() != date_str:
+                raise ValueError
+        except ValueError:
+            return jsonify({'error': 'Use a date in YYYY-MM-DD format.'}), 400
     votd = auth.generate_verse_of_the_day(date_str)
     if not votd:
         return jsonify({'error': 'Failed to generate verse of the day'}), 500
@@ -1170,6 +1189,8 @@ def _load_hebrew_dict():
     try:
         with open(_HEB_DICT_PATH, 'r', encoding='utf-8') as f:
             _HEB_DICT = json.load(f)
+    except FileNotFoundError:
+        _HEB_DICT = {}
     except Exception as e:
         logger.warning("Could not load Hebrew dictionary: %s", e)
         _HEB_DICT = {}
@@ -1200,6 +1221,14 @@ def hebrew_define():
     if n and n in norm_map:
         matched, gloss = norm_map[n]
         return jsonify({'word': word, 'gloss': gloss, 'matched': matched, 'normalized': n, 'source': 'normalized'})
+    if n:
+        matches = lexicon.find_lemma("hebrew", word)
+        glosses = dict.fromkeys(
+            entry["strongs_def"] or entry["kjv_def"] for entry in matches
+            if entry["strongs_def"] or entry["kjv_def"]
+        )
+        if glosses:
+            return jsonify(word=word, gloss=" / ".join(glosses), normalized=n, source="strongs")
     return jsonify({'word': word, 'gloss': None, 'normalized': n, 'source': 'none'}), 404
 
 
@@ -1501,13 +1530,10 @@ def get_playlist_for_book(book):
 
 @app.route('/videos')
 def videos():
-    video_dir = os.path.join(app.static_folder, 'videos')
-    video_files = []
-    for ext in ('*.mp4', '*.mov', '*.webm'):
-        video_files.extend(glob.glob(os.path.join(video_dir, ext)))
-    video_files.sort(key=lambda f: os.path.getmtime(f), reverse=True)
-    video_names = [os.path.basename(f) for f in video_files]
-    return render_template('videos.html', videos=video_names)
+    page = auth.get_published_page("videos")
+    if page:
+        page["body_html"] = clean_page(page["body_html"])
+    return render_template("videos.html", videos=[name for name, _ in _video_files()], page=page)
 
 
 @app.route('/static/videos/<path:filename>')
@@ -1536,13 +1562,46 @@ def serve_video(filename):
         conditional=True,
     )
 
+_EDITABLE_ROUTES = {
+    "services": "services", "qa": "qa", "founders": "founders", "contact": "contact",
+    "hebrew-lessons": "hebrew_lessons", "downloads": "downloads", "vision": "vision",
+    "videos": "videos",
+}
+
+
+def _page_url(slug: str) -> str:
+    endpoint = _EDITABLE_ROUTES.get(slug)
+    return url_for(endpoint) if endpoint else url_for("custom_page", slug=slug)
+
+
+def _render_page(slug: str, *, fallback: str = "", preview: bool = False):
+    page = auth.get_page_content(slug) if preview else auth.get_published_page(slug)
+    if page is None:
+        if fallback:
+            return render_template(fallback)
+        abort(404)
+    page["body_html"] = clean_page(page["body_html"])
+    response = make_response(render_template("content_page.html", page=page, preview=preview))
+    if preview:
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Robots-Tag"] = "noindex"
+    return response
+
+
+@app.route('/pages/<slug>')
+def custom_page(slug):
+    if slug in _EDITABLE_ROUTES:
+        return redirect(_page_url(slug), code=301)
+    return _render_page(slug)
+
+
 @app.route('/services')
 def services():
-    return render_template('services.html')
+    return _render_page('services', fallback='services.html')
 
 @app.route('/qa')
 def qa():
-    return render_template('qa.html')
+    return _render_page('qa', fallback='qa.html')
 
 @app.route('/newsletter')
 def newsletter():
@@ -1555,28 +1614,29 @@ def newsletter_detail(slug):
     item = auth.get_newsletter_by_slug(slug, published_only=True)
     if not item:
         abort(404)
+    item["body_html"] = clean_page(item["body_html"]) or render_newsletter(item["body_md"])
     return render_template('newsletter_detail.html', n=item)
 
 @app.route('/founders')
 def founders():
-    return render_template('founders.html')
+    return _render_page('founders', fallback='founders.html')
 
 @app.route('/contact')
 def contact():
-    return render_template('contact.html')
+    return _render_page('contact', fallback='contact.html')
 
 @app.route('/hebrew-lessons')
 def hebrew_lessons():
-    return render_template('hebrew-lessons.html')
+    return _render_page('hebrew-lessons', fallback='hebrew-lessons.html')
 
 @app.route('/downloads')
 def downloads():
-    return render_template('downloads.html')
+    return _render_page('downloads', fallback='downloads.html')
 
 
 @app.route('/vision')
 def vision():
-    return render_template('vision.html')
+    return _render_page('vision', fallback='vision.html')
 
 # ---------------------------------------------------------------------------
 # Per-visitor reading state, bookmarks, notes, highlights
@@ -1903,7 +1963,8 @@ def admin_login():
             auth.record_admin_login_success(ip)
             session[auth.ADMIN_SESSION_KEY] = True
             session.permanent = False
-            target = next_url if next_url.startswith("/") and not next_url.startswith("//") else url_for("admin_dashboard")
+            is_admin_path = next_url == "/admin" or next_url.startswith("/admin/")
+            target = next_url if is_admin_path and "\\" not in next_url else url_for("admin_dashboard")
             return redirect(target)
         auth.record_admin_login_failure(ip)
         error = "Invalid username or password."
@@ -1922,7 +1983,22 @@ def admin_dashboard():
     return render_template(
         "admin/dashboard.html",
         stats=auth.stats(),
+        edition_count=len(bible_xml.list_translations()),
+        draft_pages=sum(not page["published_at"] or page["unpublished_changes"] for page in auth.list_pages()),
+        draft_newsletters=len(auth.list_newsletters(status="draft")),
     )
+
+
+@app.route("/admin/translations")
+@auth.admin_required
+def admin_translations():
+    q = request.args.get("q", "").strip()
+    page = max(1, request.args.get("page", 1, type=int))
+    names = [name for name in bible_xml.list_translations() if q.casefold() in name.casefold()]
+    start = (page - 1) * 30
+    edition = bible_xml.describe_translation(request.args.get("edition", ""))
+    return render_template("admin/translations.html", names=names[start:start + 30], edition=edition,
+                           q=q, page=page, more=start + 30 < len(names), total=len(names))
 
 
 @app.route("/admin/analytics")
@@ -1970,8 +2046,12 @@ def admin_delete_user(user_id: int):
 @app.route("/admin/newsletters")
 @auth.admin_required
 def admin_newsletters():
-    items = auth.list_newsletters()
-    return render_template("admin/newsletters.html", newsletters=items)
+    query = request.args.get("q", "").strip()
+    status = request.args.get("status", "")
+    items = auth.list_newsletters(status=status if status in {"draft", "published"} else None)
+    if query:
+        items = [item for item in items if query.casefold() in item["title"].casefold()]
+    return render_template("admin/newsletters.html", newsletters=items, q=query, status=status)
 
 
 @app.route("/admin/newsletters/new", methods=["GET", "POST"])
@@ -1981,7 +2061,7 @@ def admin_newsletter_new():
         title = (request.form.get("title") or "").strip()
         subtitle = (request.form.get("subtitle") or "").strip()
         body_md = request.form.get("body_md") or ""
-        body_html = request.form.get("body_html") or ""
+        body_html = render_newsletter(body_md)
         action = request.form.get("action") or "save"
         publish = action == "publish"
         nid = auth.create_newsletter(
@@ -2003,7 +2083,7 @@ def admin_newsletter_edit(newsletter_id: int):
         title = (request.form.get("title") or "").strip()
         subtitle = (request.form.get("subtitle") or "").strip()
         body_md = request.form.get("body_md") or ""
-        body_html = request.form.get("body_html") or ""
+        body_html = render_newsletter(body_md)
         new_status = None
         if action == "publish":
             new_status = "published"
@@ -2023,6 +2103,19 @@ def admin_newsletter_edit(newsletter_id: int):
             flash("Saved.", "info")
         return redirect(url_for("admin_newsletter_edit", newsletter_id=newsletter_id))
     return render_template("admin/newsletter_edit.html", newsletter=item)
+
+
+@app.route("/admin/newsletters/<int:newsletter_id>/preview")
+@auth.admin_required
+def admin_newsletter_preview(newsletter_id: int):
+    item = auth.get_newsletter(newsletter_id)
+    if not item:
+        abort(404)
+    item["body_html"] = clean_page(item["body_html"]) or render_newsletter(item["body_md"])
+    response = make_response(render_template("newsletter_detail.html", n=item, preview=True))
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Robots-Tag"] = "noindex"
+    return response
 
 
 @app.route("/admin/newsletters/<int:newsletter_id>/delete", methods=["POST"])
@@ -2070,26 +2163,33 @@ def _video_dir() -> str:
     return d
 
 
+def _video_files():
+    files = []
+    with os.scandir(_video_dir()) as entries:
+        for entry in entries:
+            if os.path.splitext(entry.name)[1].lower() not in ALLOWED_VIDEO_EXTS:
+                continue
+            try:
+                if entry.is_file(follow_symlinks=False):
+                    files.append((entry.name, entry.stat(follow_symlinks=False)))
+            except FileNotFoundError:
+                continue  # A conversion may have just replaced this file.
+    return sorted(files, key=lambda item: (item[1].st_mtime, item[0]), reverse=True)
+
+
 @app.route("/admin/videos")
 @auth.admin_required
 def admin_videos():
-    d = _video_dir()
     statuses = video_transcode.all_statuses()
-    files = []
-    for entry in os.scandir(d):
-        if not entry.is_file():
-            continue
-        ext = os.path.splitext(entry.name)[1].lower()
-        if ext not in ALLOWED_VIDEO_EXTS:
-            continue
-        st = entry.stat()
-        files.append({
-            "name": entry.name,
+    files = [
+        {
+            "name": name,
             "size_mb": round(st.st_size / (1024 * 1024), 1),
-            "mtime": st.st_mtime,
-            "transcode_status": statuses.get(entry.name),
-        })
-    files.sort(key=lambda f: f["mtime"], reverse=True)
+            "modified": datetime.fromtimestamp(st.st_mtime, timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+            "transcode_status": statuses.get(name),
+        }
+        for name, st in _video_files()
+    ]
     return render_template(
         "admin/videos.html",
         videos=files,
@@ -2117,23 +2217,29 @@ def admin_video_upload():
     if not safe:
         flash("Unsupported file type. Allowed: mp4, mov, m4v, webm.", "error")
         return redirect(url_for("admin_videos"))
-    target = os.path.join(_video_dir(), safe)
-    # Avoid silently overwriting an existing upload.
-    if os.path.exists(target):
-        stem, ext = os.path.splitext(safe)
-        i = 2
-        while os.path.exists(os.path.join(_video_dir(), f"{stem}_{i}{ext}")):
-            i += 1
-        target = os.path.join(_video_dir(), f"{stem}_{i}{ext}")
+    directory = _video_dir()
+    stem, ext = os.path.splitext(safe)
+    target = os.path.join(directory, safe)
     try:
-        f.save(target)
+        with tempfile.NamedTemporaryFile(dir=directory, suffix=".upload") as pending:
+            f.save(pending)
+            pending.flush()
+            os.fchmod(pending.fileno(), 0o644)
+            version = 2
+            while True:
+                try:
+                    os.link(pending.name, target)
+                    break
+                except FileExistsError:
+                    target = os.path.join(directory, f"{stem}_{version}{ext}")
+                    version += 1
     except OSError as e:
         flash(f"Upload failed: {e}", "error")
         return redirect(url_for("admin_videos"))
     # Auto-convert HEVC / .mov / .m4v / .webm uploads to a browser-friendly
     # H.264 MP4 in the background. The original file stays in place until
     # the transcode finishes, then gets archived under static/videos/originals/.
-    video_transcode.maybe_transcode_async(target, _video_dir())
+    video_transcode.maybe_transcode_async(target, directory)
     flash(f"Uploaded {os.path.basename(target)}.", "info")
     return redirect(url_for("admin_videos"))
 
@@ -2141,14 +2247,16 @@ def admin_video_upload():
 @app.route("/admin/videos/<path:name>/delete", methods=["POST"])
 @auth.admin_required
 def admin_video_delete(name: str):
-    safe = _safe_video_name(name)
-    if not safe:
-        abort(400)
-    path = os.path.join(_video_dir(), safe)
-    if os.path.isfile(path):
+    if name != os.path.basename(name) or not _safe_video_name(name):
+        abort(404)
+    if video_transcode.get_status(name) in {"pending", "running"}:
+        flash("Wait for conversion to finish before deleting this video.", "error")
+    else:
         try:
-            os.remove(path)
-            flash(f"Deleted {safe}.", "info")
+            os.remove(os.path.join(_video_dir(), name))
+            flash(f"Deleted {name}.", "info")
+        except FileNotFoundError:
+            flash("This video is no longer available.", "error")
         except OSError as e:
             flash(f"Delete failed: {e}", "error")
     return redirect(url_for("admin_videos"))
@@ -2157,16 +2265,20 @@ def admin_video_delete(name: str):
 @app.route("/admin/videos/<path:name>/rename", methods=["POST"])
 @auth.admin_required
 def admin_video_rename(name: str):
-    safe = _safe_video_name(name)
+    if name != os.path.basename(name) or not _safe_video_name(name):
+        abort(404)
+    if video_transcode.get_status(name) in {"pending", "running"}:
+        flash("Wait for conversion to finish before renaming this video.", "error")
+        return redirect(url_for("admin_videos"))
     new_raw = (request.form.get("new_name") or "").strip()
     # Preserve the original extension if the user only typed a stem.
     if new_raw and "." not in new_raw:
-        new_raw += os.path.splitext(safe)[1]
+        new_raw += os.path.splitext(name)[1]
     new_safe = _safe_video_name(new_raw)
-    if not safe or not new_safe:
-        flash("Invalid filename.", "error")
+    if not new_safe or os.path.splitext(new_safe)[1] != os.path.splitext(name)[1].lower():
+        flash("Enter a valid filename and keep the original extension.", "error")
         return redirect(url_for("admin_videos"))
-    src = os.path.join(_video_dir(), safe)
+    src = os.path.join(_video_dir(), name)
     dst = os.path.join(_video_dir(), new_safe)
     if not os.path.isfile(src):
         abort(404)
@@ -2189,66 +2301,61 @@ def admin_video_rename(name: str):
 @app.route("/admin/pages")
 @auth.admin_required
 def admin_pages():
-    """List all editable pages"""
-    pages = auth.list_pages()
-    return render_template("admin/pages.html", pages=pages)
+    q = request.args.get("q", "").strip()
+    pages = [
+        dict(page, public_url=_page_url(page["slug"])) for page in auth.list_pages()
+        if q.casefold() in f'{page["title"]} {page["slug"]}'.casefold()
+    ]
+    return render_template("admin/pages.html", pages=pages, q=q)
+
+
+@app.route("/admin/pages/<slug>/preview")
+@auth.admin_required
+def admin_page_preview(slug: str):
+    return _render_page(slug, preview=True)
+
+
+def _save_admin_page(slug: str, page=None):
+    title = request.form.get("title", "").strip()
+    action = request.form.get("action", "save")
+    html = request.form.get("body_html", "")
+    user_id = (g.get("current_user") or {}).get("id")
+    if not title or not _re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug) or len(slug) > 80:
+        flash("A title and a valid slug are required.", "error")
+    elif action not in {"save", "publish", "unpublish"}:
+        abort(400)
+    elif auth.set_page_content(slug, title, html, user_id, action=action, create=page is None):
+        flash({"save": "Draft saved.", "publish": "Page published.", "unpublish": "Page unpublished."}[action], "info")
+        return redirect(url_for("admin_page_edit", slug=slug))
+    else:
+        flash("Could not save the page. Check that the slug is available.", "error")
+    draft = dict(page or {}, title=title, body_html=html)
+    return render_template("admin/page_edit.html", page=draft if page else None, draft=draft,
+                           slug_value=slug, public_url=_page_url(slug) if page else None), 400
 
 
 @app.route("/admin/pages/<slug>", methods=["GET", "POST"])
 @auth.admin_required
 def admin_page_edit(slug: str):
-    """Edit a page"""
     page = auth.get_page_content(slug)
     if not page:
         abort(404)
-    
     if request.method == "POST":
-        title = (request.form.get("title") or "").strip()
-        body_html = request.form.get("body_html") or ""
-        user_id = g.get("current_user", {}).get("id")
-        
-        if not title:
-            flash("Title is required.", "error")
-        else:
-            success = auth.set_page_content(slug, title, body_html, user_id=user_id)
-            if success:
-                flash("Page saved.", "info")
-            else:
-                flash("Save failed.", "error")
-        return redirect(url_for("admin_page_edit", slug=slug))
-    
-    return render_template("admin/page_edit.html", page=page)
+        return _save_admin_page(slug, page)
+    return render_template("admin/page_edit.html", page=page, draft=page, public_url=_page_url(slug))
 
 
 @app.route("/admin/pages/new", methods=["GET", "POST"])
 @auth.admin_required
 def admin_page_new():
-    """Create a new page"""
     if request.method == "POST":
-        title = (request.form.get("title") or "").strip()
-        slug = (request.form.get("slug") or "").strip().lower()
-        slug = re.sub(r'[^a-z0-9-]', '', slug).strip('-')
-        body_html = request.form.get("body_html") or ""
-        user_id = g.get("current_user", {}).get("id")
-        
-        if not title or not slug:
-            flash("Title and slug are required.", "error")
-            return render_template("admin/page_edit.html", page=None, new_page=True)
-        
-        # Check if slug already exists
-        existing = auth.get_page_content(slug)
-        if existing:
-            flash("A page with that slug already exists.", "error")
-            return render_template("admin/page_edit.html", page=None, new_page=True)
-        
-        success = auth.set_page_content(slug, title, body_html, user_id=user_id)
-        if success:
-            flash("Page created.", "info")
-            return redirect(url_for("admin_page_edit", slug=slug))
-        else:
-            flash("Failed to create page.", "error")
-    
-    return render_template("admin/page_edit.html", page=None, new_page=True)
+        slug = request.form.get("slug", "").strip().lower()
+        if slug == "new":
+            flash("Choose a different slug.", "error")
+            return render_template("admin/page_edit.html", page=None,
+                                   draft=request.form, slug_value=slug), 400
+        return _save_admin_page(slug)
+    return render_template("admin/page_edit.html", page=None, draft={})
 
 
 @app.route("/admin/pages/<slug>/delete", methods=["POST"])

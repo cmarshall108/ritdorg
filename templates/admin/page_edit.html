@@ -3,7 +3,7 @@
 {% block title %}{{ page.title if page else 'New Page' }} — Admin · RITDorg{% endblock %}
 
 {% block content %}
-<div class="admin-main page-builder">
+<div class="page-builder">
     {% if page %}
         <h1>{{ page.title }}</h1>
         <p class="subtitle">Edit your page by adding and arranging blocks</p>
@@ -14,30 +14,26 @@
 
     <div class="toolbar">
         <a href="{{ url_for('admin_pages') }}" class="btn btn-ghost">← Back</a>
-        <button type="button" class="btn btn-primary" id="savePage">Save Page</button>
+        <button type="button" class="btn btn-primary" id="savePage">Save draft</button>
+        <button type="button" class="btn btn-success" id="publishPage">Publish</button>
+        {% if page and page.published_at %}<button type="button" class="btn btn-secondary" id="unpublishPage">Unpublish</button>{% endif %}
         {% if page %}
+            <a class="btn btn-ghost" href="{{ url_for('admin_page_preview', slug=page.slug) }}" target="_blank" rel="noopener">Preview saved draft</a>
+            {% if page.published_at and public_url %}
+                <a class="btn btn-ghost" href="{{ public_url }}" target="_blank" rel="noopener">View live</a>
+            {% endif %}
             <button type="button" class="btn btn-danger" id="deletePage">Delete</button>
         {% endif %}
     </div>
-
-    {% with messages = get_flashed_messages(with_categories=true) %}
-        {% if messages %}
-            {% for category, message in messages %}
-            <div class="flash {% if category == 'error' %}error{% else %}info{% endif %}">
-                {{ message }}
-            </div>
-            {% endfor %}
-        {% endif %}
-    {% endwith %}
 
     <div class="builder-container">
         <!-- Left sidebar: blocks library and page metadata -->
         <div class="builder-sidebar">
             <div class="sidebar-section">
                 <h3>Page Settings</h3>
-                <input type="text" id="pageTitle" class="styled-input" placeholder="Page Title" value="{{ page.title if page else '' }}" />
+                <input type="text" id="pageTitle" class="styled-input" aria-label="Page title" placeholder="Page Title" value="{{ draft.title or '' }}" />
                 {% if not page %}
-                    <input type="text" id="pageSlug" class="styled-input" placeholder="Page Slug (e.g., my-page)" pattern="[a-z0-9-]+" title="Use lowercase letters, numbers, and hyphens only" />
+                    <input type="text" id="pageSlug" class="styled-input" aria-label="Page slug" value="{{ slug_value|default('') }}" placeholder="Page Slug (e.g., my-page)" pattern="[a-z0-9-]+" title="Use lowercase letters, numbers, and hyphens only" />
                 {% endif %}
             </div>
 
@@ -123,9 +119,6 @@
     <input type="hidden" id="body_html" name="body_html" />
 </div>
 
-<!-- Sortable.js for drag-and-drop -->
-<script src="https://cdn.jsdelivr.net/npm/sortablejs@latest/Sortable.min.js"></script>
-
 <script>
 let blocks = [];
 let nextBlockId = 0;
@@ -201,8 +194,10 @@ function renderBlocks() {
             <div class="block-header">
                 <span class="block-type">${block.type.toUpperCase()}</span>
                 <div class="block-actions">
-                    <button class="icon-btn" title="Edit">✎</button>
-                    <button class="icon-btn delete" title="Delete">✕</button>
+                    <button type="button" class="icon-btn" data-block-action="up" aria-label="Move block up" ${idx === 0 ? 'disabled' : ''}>↑</button>
+                    <button type="button" class="icon-btn" data-block-action="down" aria-label="Move block down" ${idx === blocks.length - 1 ? 'disabled' : ''}>↓</button>
+                    <button type="button" class="icon-btn" data-block-action="edit" aria-label="Edit block">✎</button>
+                    <button type="button" class="icon-btn delete" data-block-action="delete" aria-label="Delete block">✕</button>
                 </div>
             </div>
             <div class="block-preview">${getBlockPreview(block)}</div>
@@ -211,33 +206,36 @@ function renderBlocks() {
 
     emptyState.style.display = blocks.length === 0 ? 'block' : 'none';
 
-    // Initialize Sortable for drag-and-drop
-    Sortable.create(container, {
+}
+
+function enableDragReordering() {
+    const container = document.getElementById('blocksContainer');
+    window.Sortable?.create(container, {
         animation: 150,
         ghostClass: 'sortable-ghost',
-        onEnd: function() {
-            const order = Array.from(container.querySelectorAll('[data-id]')).map(el => 
-                parseInt(el.dataset.id)
-            );
-            blocks = order.map(id => blocks.find(b => b.id === id));
-        }
+        onEnd({oldIndex, newIndex}) {
+            if (oldIndex === newIndex) return;
+            const [moved] = blocks.splice(oldIndex, 1);
+            blocks.splice(newIndex, 0, moved);
+            renderBlocks();
+        },
     });
 }
 
 function getBlockPreview(block) {
     switch(block.type) {
         case 'heading':
-            return `<${block.level}>${block.text}</${block.level}>`;
+            return `<${block.level}>${escapeHtml(block.text)}</${block.level}>`;
         case 'paragraph':
-            return `<p>${block.text.substring(0, 80)}${block.text.length > 80 ? '...' : ''}</p>`;
+            return `<p>${escapeHtml(block.text.substring(0, 80))}${block.text.length > 80 ? '...' : ''}</p>`;
         case 'image':
-            return `<img src="${block.src}" alt="${block.alt}" style="max-width: 100%; max-height: 120px; border-radius: 4px;">`;
+            return `<img src="${escapeHtml(block.src)}" alt="${escapeHtml(block.alt)}" style="max-width: 100%; max-height: 120px; border-radius: 4px;">`;
         case 'button':
-            return `<button class="preview-btn">${block.text}</button>`;
+            return `<button class="preview-btn">${escapeHtml(block.text)}</button>`;
         case 'features':
             return `<div style="font-size: 0.85rem; color: #94a3b8;">${block.items.length} features</div>`;
         case 'cta':
-            return `<div style="font-size: 0.85rem; color: #94a3b8;">${block.heading}</div>`;
+            return `<div style="font-size: 0.85rem; color: #94a3b8;">${escapeHtml(block.heading)}</div>`;
         case 'divider':
             return `<hr>`;
         case 'raw_html': {
@@ -371,13 +369,13 @@ function blocksToHtml() {
     return blocks.map(block => {
         switch(block.type) {
             case 'heading':
-                return `<${block.level} style="margin: 24px 0 16px; color: #0f172a; font-weight: 600;">${escapeHtml(block.text)}</${block.level}>`;
+                return `<${block.level} style="margin: 24px 0 16px; font-weight: 600;">${escapeHtml(block.text)}</${block.level}>`;
             case 'paragraph':
-                return `<p style="margin: 16px 0; color: #1e293b; line-height: 1.6;">${escapeHtml(block.text)}</p>`;
+                return `<p style="margin: 16px 0; line-height: 1.6;">${escapeHtml(block.text)}</p>`;
             case 'image':
-                return `<div style="margin: 24px 0;"><img src="${block.src}" alt="${escapeHtml(block.alt)}" style="max-width: 100%; border-radius: 8px;"><${block.caption ? 'p' : 'div'} style="margin-top: 8px; color: #64748b; font-size: 0.9rem;">${escapeHtml(block.caption)}</${block.caption ? 'p' : 'div'}></div>`;
+                return `<div style="margin: 24px 0;"><img src="${escapeHtml(block.src)}" alt="${escapeHtml(block.alt)}" style="max-width: 100%; border-radius: 8px;"><${block.caption ? 'p' : 'div'} style="margin-top: 8px; color: #64748b; font-size: 0.9rem;">${escapeHtml(block.caption)}</${block.caption ? 'p' : 'div'}></div>`;
             case 'button':
-                return `<div style="margin: 20px 0;"><a href="${block.url}" class="btn btn-${block.style}" style="display: inline-block; padding: 10px 20px; background: ${block.style === 'primary' ? '#2563eb' : '#cbd5e1'}; color: ${block.style === 'primary' ? '#fff' : '#1e293b'}; border-radius: 6px; text-decoration: none;">${escapeHtml(block.text)}</a></div>`;
+                return `<div style="margin: 20px 0;"><a href="${escapeHtml(block.url)}" class="btn btn-${block.style}" style="display: inline-block; padding: 10px 20px; background: ${block.style === 'primary' ? '#2563eb' : '#cbd5e1'}; color: ${block.style === 'primary' ? '#fff' : '#1e293b'}; border-radius: 6px; text-decoration: none;">${escapeHtml(block.text)}</a></div>`;
             case 'features':
                 return `<div style="margin: 24px 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 20px;">${block.items.map(item => `
                     <div style="padding: 16px; background: #f1f5f9; border-radius: 8px;">
@@ -389,7 +387,7 @@ function blocksToHtml() {
                 return `<div style="margin: 24px 0; padding: 32px; background: linear-gradient(135deg, #2563eb 0%, #1e40af 100%); border-radius: 12px; text-align: center; color: white;">
                     <h2 style="margin: 0 0 16px; color: white;">${escapeHtml(block.heading)}</h2>
                     <p style="margin: 0 0 20px; color: rgba(255,255,255,0.9); font-size: 1.1rem;">${escapeHtml(block.description)}</p>
-                    <a href="${block.buttonUrl}" style="display: inline-block; padding: 12px 28px; background: white; color: #2563eb; border-radius: 6px; text-decoration: none; font-weight: 600;">${escapeHtml(block.buttonText)}</a>
+                    <a href="${escapeHtml(block.buttonUrl)}" style="display: inline-block; padding: 12px 28px; background: white; color: #2563eb; border-radius: 6px; text-decoration: none; font-weight: 600;">${escapeHtml(block.buttonText)}</a>
                 </div>`;
             case 'divider':
                 return `<hr style="margin: 32px 0; border: none; border-top: 1px solid #e2e8f0;">`;
@@ -449,6 +447,10 @@ function importHtmlToBlocks(html) {
         }
 
         const tag = node.tagName.toLowerCase();
+        if (node.children.length || (node.attributes.length && tag !== 'img')) {
+            pushRaw(node.outerHTML);
+            return;
+        }
         if (tag === 'h1' || tag === 'h2' || tag === 'h3') {
             imported.push({
                 id: nextBlockId++,
@@ -504,7 +506,7 @@ function importHtmlToBlocks(html) {
     return imported;
 }
 
-function savePage() {
+function savePage(action) {
     const title = document.getElementById('pageTitle').value.trim();
     const slug = document.getElementById('pageSlug')?.value.trim() || '';
 
@@ -520,19 +522,20 @@ function savePage() {
         }
     {% endif %}
 
-    const html = blocksToHtml() || '<p>Empty page</p>';
+    const html = `<!-- ritd-blocks:${encodeURIComponent(JSON.stringify(blocks))} -->\n${blocksToHtml()}`;
 
     const form = document.createElement('form');
     form.method = 'POST';
     form.action = '{{ url_for("admin_page_new") if not page else url_for("admin_page_edit", slug=page.slug) }}';
     form.style.display = 'none';
-    form.innerHTML = `
-        <input type="hidden" name="title" value="${escapeHtml(title)}">
-        {% if not page %}
-            <input type="hidden" name="slug" value="${escapeHtml(slug)}">
-        {% endif %}
-        <input type="hidden" name="body_html" value="${escapeHtml(html)}">
-    `;
+    const fields = {title, slug, body_html: html, action};
+    for (const [name, value] of Object.entries(fields)) {
+        const input = document.createElement('input');
+        input.type = 'hidden';
+        input.name = name;
+        input.value = value;
+        form.appendChild(input);
+    }
     document.body.appendChild(form);
     form.submit();
 }
@@ -546,13 +549,12 @@ function deletePage() {
 }
 
 // Load existing content if editing
-document.addEventListener('DOMContentLoaded', function() {
+(function initializePageBuilder() {
     // Setup toolbar buttons
-    const saveBtn = document.getElementById('savePage');
-    if (saveBtn) {
-        saveBtn.addEventListener('click', savePage);
-    }
-    
+    document.getElementById('savePage')?.addEventListener('click', () => savePage('save'));
+    document.getElementById('publishPage')?.addEventListener('click', () => savePage('publish'));
+    document.getElementById('unpublishPage')?.addEventListener('click', () => savePage('unpublish'));
+
     const deleteBtn = document.getElementById('deletePage');
     if (deleteBtn) {
         deleteBtn.addEventListener('click', function() {
@@ -577,22 +579,20 @@ document.addEventListener('DOMContentLoaded', function() {
     // Setup container for edit/delete buttons (delegated)
     const container = document.getElementById('blocksContainer');
     if (container) {
-        container.addEventListener('click', function(e) {
-            // Edit button
-            if (e.target.closest('.icon-btn:not(.delete)')) {
-                const blockItem = e.target.closest('.block-item');
-                if (blockItem) {
-                    const blockId = parseInt(blockItem.dataset.id);
-                    editBlock(blockId);
-                }
-            }
-            // Delete button
-            if (e.target.closest('.icon-btn.delete')) {
-                const blockItem = e.target.closest('.block-item');
-                if (blockItem) {
-                    const blockId = parseInt(blockItem.dataset.id);
-                    deleteBlock(blockId);
-                }
+        container.addEventListener('click', (event) => {
+            const action = event.target.closest('[data-block-action]')?.dataset.blockAction;
+            const item = event.target.closest('.block-item');
+            if (!action || !item) return;
+            const id = Number(item.dataset.id);
+            if (action === 'edit') editBlock(id);
+            else if (action === 'delete') deleteBlock(id);
+            else {
+                const index = blocks.findIndex(block => block.id === id);
+                const next = index + (action === 'up' ? -1 : 1);
+                if (index < 0 || next < 0 || next >= blocks.length) return;
+                [blocks[index], blocks[next]] = [blocks[next], blocks[index]];
+                renderBlocks();
+                container.querySelector(`[data-id="${id}"] [data-block-action="${action}"]:enabled`)?.focus();
             }
         });
     }
@@ -612,10 +612,20 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
-    const existingBodyHtml = {{ (page.body_html if page else '') | tojson }};
+    const existingBodyHtml = {{ (draft.body_html or '') | tojson }};
     // Import existing legacy page HTML into builder blocks where possible.
     if (existingBodyHtml.trim()) {
-        const importedBlocks = importHtmlToBlocks(existingBodyHtml);
+        let importedBlocks;
+        const saved = existingBodyHtml.match(/^<!-- ritd-blocks:([^ ]+) -->/);
+        if (saved) {
+            try {
+                const values = JSON.parse(decodeURIComponent(saved[1]));
+                importedBlocks = values
+                    .filter(block => Object.hasOwn(BLOCK_TEMPLATES, block.type))
+                    .map(block => ({ ...BLOCK_TEMPLATES[block.type], ...block, id: nextBlockId++ }));
+            } catch { /* Fall back to the saved HTML. */ }
+        }
+        importedBlocks ||= importHtmlToBlocks(existingBodyHtml);
         if (importedBlocks.length > 0) {
             blocks.push(...importedBlocks);
         } else {
@@ -630,8 +640,9 @@ document.addEventListener('DOMContentLoaded', function() {
             editBlock(blocks[0].id);
         }
     }
-});
+})();
 </script>
+<script async src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.7/Sortable.min.js" onload="enableDragReordering()"></script>
 
 <style>
 .page-builder {
@@ -877,23 +888,14 @@ document.addEventListener('DOMContentLoaded', function() {
     cursor: pointer;
 }
 
-@media (max-width: 1400px) {
-    .builder-container {
-        grid-template-columns: 1fr;
-    }
-    .builder-sidebar { display: none; }
-    .builder-editor { display: none; }
+@media (max-width: 1250px) {
+    .builder-container { grid-template-columns: minmax(155px, 220px) minmax(0, 1fr); }
+    .builder-editor { grid-column: 1 / -1; }
 }
-
-@media (max-width: 900px) {
-    .builder-sidebar {
-        position: fixed;
-        left: 0;
-        top: 0;
-        width: 280px;
-        height: 100vh;
-        z-index: 100;
-    }
+@media (max-width: 700px) {
+    .builder-container { grid-template-columns: minmax(0, 1fr); }
+    .blocks-library { grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); }
+    .builder-sidebar, .builder-editor { padding: 12px; }
 }
 </style>
 {% endblock %}

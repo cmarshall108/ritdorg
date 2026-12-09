@@ -19,7 +19,17 @@
     </div>
 </div>
 <div class="card">
-    <p style="margin:0 0 12px;color:#94a3b8;">Use the sidebar to manage users, write newsletters, and upload videos.</p>
-    <a class="btn btn-primary" href="{{ url_for('admin_analytics') }}">View analytics →</a>
+    <h2>Publishing</h2>
+    <div class="toolbar">
+        <a class="btn btn-primary" href="{{ url_for('admin_page_new') }}">New page</a>
+        <a class="btn btn-primary" href="{{ url_for('admin_newsletter_new') }}">New newsletter</a>
+        <a class="btn btn-secondary" href="{{ url_for('admin_videos') }}">Manage videos</a>
+    </div>
+    <ul>
+        <li><a href="{{ url_for('admin_pages') }}">{{ draft_pages }} pages with drafts or unpublished changes</a></li>
+        <li><a href="{{ url_for('admin_newsletters', status='draft') }}">{{ draft_newsletters }} draft newsletters</a></li>
+        <li><a href="{{ url_for('admin_translations') }}">{{ edition_count }} XML translations</a></li>
+    </ul>
+    <a class="btn btn-secondary" href="{{ url_for('admin_analytics') }}">View analytics</a>
 </div>
 {% endblock %}

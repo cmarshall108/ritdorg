@@ -9,3 +9,6 @@ asgiref>=3.7.0
 a2wsgi>=1.10.0,<2
 # Optional but recommended: allows .env file to populate SECRET_KEY etc automatically.
 python-dotenv>=1.0.0
+# Server-rendered newsletters and sanitized public page content.
+markdown-it-py>=3,<4
+nh3>=0.2.20,<0.4

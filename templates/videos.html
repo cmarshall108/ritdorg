@@ -80,24 +80,28 @@
     <main class="main-content">
         <div class="videos-page-wrapper">
             <div class="videos-page-header">
-                <h1>Videos</h1>
-                <p>Watch recordings from RITDorg services, teachings, and events.</p>
+                {% if page %}
+                    {{ page.body_html|safe }}
+                {% else %}
+                    <h1>Videos</h1>
+                    <p>Watch recordings from RITDorg services, teachings, and events.</p>
+                {% endif %}
             </div>
 
             <div class="video-grid">
                 {% for video in videos %}
-                <div class="video-card" data-video="{{ video }}">
-                    <div class="video-player-wrap">
-                        <div class="video-play-overlay">
+                <button type="button" class="video-card" data-video="{{ url_for('serve_video', filename=video) }}">
+                    <span class="video-player-wrap">
+                        <span class="video-play-overlay" aria-hidden="true">
                             <svg width="64" height="64" viewBox="0 0 24 24" fill="rgba(255,255,255,0.95)">
                                 <path d="M8 5v14l11-7z"/>
                             </svg>
-                        </div>
-                    </div>
-                    <div class="video-card-info">
+                        </span>
+                    </span>
+                    <span class="video-card-info">
                         <span class="video-card-name">{{ video }}</span>
-                    </div>
-                </div>
+                    </span>
+                </button>
                 {% endfor %}
             </div>
 
@@ -120,10 +124,9 @@
     </main>
 
     <!-- Video Lightbox -->
-    <div class="video-lightbox" id="videoLightbox">
-        <div class="lightbox-backdrop"></div>
+    <dialog class="video-lightbox" id="videoLightbox" aria-label="Video player">
         <div class="lightbox-content">
-            <button class="lightbox-close" id="lightboxClose">
+            <button class="lightbox-close" id="lightboxClose" aria-label="Close video" autofocus>
                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <line x1="18" y1="6" x2="6" y2="18"/>
                     <line x1="6" y1="6" x2="18" y2="18"/>
@@ -139,10 +142,10 @@
                     <line x1="12" y1="16" x2="12.01" y2="16"/>
                 </svg>
                 <h3>Can't play this video here</h3>
-                <p>This file uses a video format (HEVC / H.265) that your browser doesn't support. Try opening this page in Safari, or download the file to view it.</p>
+                <p>Try opening this page in another browser or <a id="lightboxDownload" download>download the video</a>.</p>
             </div>
         </div>
-    </div>
+    </dialog>
 
     <!-- Toast Notifications -->
     <div class="toast-container" id="toastContainer"></div>
@@ -161,59 +164,34 @@
             });
         })();
 
-        // Video card click → open lightbox
+        const lightbox = document.getElementById('videoLightbox');
+        const lbVideo = document.getElementById('lightboxVideo');
+        const errBox = document.getElementById('lightboxError');
+        const download = document.getElementById('lightboxDownload');
         document.querySelectorAll('.video-card').forEach(card => {
             card.addEventListener('click', () => {
-                const videoFile = card.dataset.video;
-                const lightbox = document.getElementById('videoLightbox');
-                const lbVideo = document.getElementById('lightboxVideo');
-                const errBox = document.getElementById('lightboxError');
-                if (errBox) errBox.hidden = true;
+                errBox.hidden = true;
                 lbVideo.style.display = '';
-                // Always present .mov files as video/mp4 — iPhone-recorded
-                // QuickTime containers wrap H.264 + AAC and Chrome/Firefox
-                // will only attempt playback when labeled as mp4.
-                lbVideo.innerHTML = `<source src="/static/videos/${videoFile}" type="video/mp4">`;
-                lbVideo.load();
-                lightbox.classList.add('active');
+                download.href = card.dataset.video;
+                lightbox.showModal();
                 document.body.style.overflow = 'hidden';
-                // Surface the (very real) chance that the browser cannot
-                // decode the codec inside — many iPhone clips are HEVC,
-                // which only Safari supports.
-                const onError = () => {
-                    if (errBox) errBox.hidden = false;
-                    lbVideo.style.display = 'none';
-                };
-                lbVideo.onerror = onError;
-                // <source> errors don't bubble to <video> by default; catch them too.
-                const sourceEl = lbVideo.querySelector('source');
-                if (sourceEl) sourceEl.onerror = onError;
-                // Play after the lightbox is visible so the user gesture
-                // counts and the video element has nonzero dimensions.
-                const tryPlay = () => {
-                    const p = lbVideo.play();
-                    if (p && p.catch) p.catch(err => console.warn('Video play failed:', err));
-                };
-                if (lbVideo.readyState >= 2) tryPlay();
-                else lbVideo.addEventListener('loadeddata', tryPlay, { once: true });
+                lbVideo.src = card.dataset.video;
             });
         });
 
-        // Close lightbox
-        function closeLightbox() {
-            const lightbox = document.getElementById('videoLightbox');
-            const lbVideo = document.getElementById('lightboxVideo');
-            lbVideo.pause();
+        lbVideo.addEventListener('error', () => {
+            if (!lightbox.open) return;
+            errBox.hidden = false;
+            lbVideo.style.display = 'none';
+        });
+        lightbox.addEventListener('close', () => {
             lbVideo.removeAttribute('src');
-            lbVideo.innerHTML = '';
-            lightbox.classList.remove('active');
+            lbVideo.load();
             document.body.style.overflow = '';
-        }
-
-        document.getElementById('lightboxClose').addEventListener('click', closeLightbox);
-        document.querySelector('.lightbox-backdrop').addEventListener('click', closeLightbox);
-        document.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape') closeLightbox();
+        });
+        document.getElementById('lightboxClose').addEventListener('click', () => lightbox.close());
+        lightbox.addEventListener('click', event => {
+            if (event.target === lightbox) lightbox.close();
         });
     </script>
     {% include "_email_prompt.html" %}

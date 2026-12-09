@@ -7,6 +7,7 @@
     var form = document.getElementById('emailPromptForm');
     var status = el.querySelector('.email-prompt__status');
     var input = form.querySelector('input[name="email"]');
+    var dismissed = false;
 
     function setStatus(msg, ok) {
         status.textContent = msg || '';
@@ -14,23 +15,28 @@
     }
 
     function hide() {
+        if (dismissed) return;
+        dismissed = true;
+        document.removeEventListener('keydown', dismissOnEscape);
         el.classList.add('email-prompt--hidden');
         if (backdrop) backdrop.classList.add('email-prompt--hidden');
         setTimeout(function () {
             if (backdrop) backdrop.remove();
             el.remove();
+            document.dispatchEvent(new Event('ritd:email-prompt-closed'));
         }, 250);
     }
 
-    function dismiss() {
-        hide();
+    function dismissOnEscape(event) {
+        if (event.key === 'Escape') hide();
     }
 
+    document.addEventListener('keydown', dismissOnEscape);
     el.querySelectorAll('[data-action="dismiss"]').forEach(function (b) {
-        b.addEventListener('click', dismiss);
+        b.addEventListener('click', hide);
     });
     if (backdrop) {
-        backdrop.addEventListener('click', dismiss);
+        backdrop.addEventListener('click', hide);
     }
 
     form.addEventListener('submit', function (ev) {

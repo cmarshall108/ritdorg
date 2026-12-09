@@ -7,13 +7,15 @@
     <form id="uploadForm" method="post" action="{{ url_for('admin_video_upload') }}"
           enctype="multipart/form-data">
         <div class="upload-drop" id="uploadDrop">
-            <p><strong>Drop a video here</strong> or click to choose a file.</p>
-            <p>Allowed: .mp4, .mov, .m4v, .webm — max {{ max_mb }} MB.</p>
+            <p><strong>Drop a video here</strong> or choose a file.</p>
+            <p>MP4, MOV, M4V, and WebM files up to {{ max_mb }} MB.</p>
             <input id="videoInput" name="video" type="file"
-                   accept="video/mp4,video/quicktime,video/x-m4v,video/webm,.mp4,.mov,.m4v,.webm"
-                   style="display:none;">
+                   aria-label="Choose a video"
+                   accept="video/mp4,video/quicktime,video/x-m4v,video/webm,.mp4,.mov,.m4v,.webm">
+            <button class="btn" type="submit">Upload</button>
         </div>
         <div class="upload-progress" id="uploadProgress"><div></div></div>
+        <p id="uploadMessage" role="status" hidden></p>
         <p style="margin-top:10px;color:#94a3b8;font-size:0.85rem;">
             {% if ffmpeg_available %}
             Uploads in HEVC / <code>.mov</code> / <code>.m4v</code> / <code>.webm</code> are
@@ -48,10 +50,10 @@
                     <a href="{{ url_for('serve_video', filename=v.name) }}" target="_blank">{{ v.name }}</a>
                 </td>
                 <td style="color:#94a3b8;">{{ v.size_mb }} MB</td>
-                <td style="color:#94a3b8;">{{ (v.mtime|int)|string }}</td>
+                <td style="color:#94a3b8;">{{ v.modified }}</td>
                 <td>
                     {% if v.transcode_status == 'pending' or v.transcode_status == 'running' %}
-                    <span class="badge" style="background:rgba(59,130,246,0.15);color:#93c5fd;border:1px solid rgba(59,130,246,0.4);" data-tx-badge>
+                    <span class="badge" style="background:rgba(59,130,246,0.15);color:#93c5fd;border:1px solid rgba(59,130,246,0.4);" data-transcoding>
                         Transcoding…
                     </span>
                     {% elif v.transcode_status == 'failed' %}
@@ -65,12 +67,13 @@
                     {% endif %}
                 </td>
                 <td style="white-space:nowrap;">
-                    <button class="btn btn-ghost" type="button"
-                            onclick="renameVideo('{{ v.name|e }}')">Rename</button>
+                    <button class="btn btn-ghost" type="button" data-rename="{{ v.name }}"
+                            {% if v.transcode_status in ('pending', 'running') %}disabled{% endif %}>Rename</button>
                     <form method="post" action="{{ url_for('admin_video_delete', name=v.name) }}"
-                          onsubmit="return confirm('Delete {{ v.name|e }}? This cannot be undone.');"
+                          data-delete="{{ v.name }}"
                           style="display:inline;">
-                        <button class="btn btn-danger" type="submit">Delete</button>
+                        <button class="btn btn-danger" type="submit"
+                                {% if v.transcode_status in ('pending', 'running') %}disabled{% endif %}>Delete</button>
                     </form>
                 </td>
             </tr>
@@ -95,41 +98,58 @@
     const form  = document.getElementById('uploadForm');
     const bar   = document.getElementById('uploadProgress');
     const fill  = bar.querySelector('div');
+    const button = form.querySelector('button[type="submit"]');
+    const message = document.getElementById('uploadMessage');
 
-    drop.addEventListener('click', () => input.click());
     drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('dragover'); });
     drop.addEventListener('dragleave', () => drop.classList.remove('dragover'));
     drop.addEventListener('drop', e => {
         e.preventDefault();
         drop.classList.remove('dragover');
-        if (e.dataTransfer.files.length) {
+        if (!button.disabled && e.dataTransfer.files.length) {
             input.files = e.dataTransfer.files;
-            submit();
+            form.requestSubmit();
         }
     });
-    input.addEventListener('change', submit);
+    form.addEventListener('submit', event => {
+        event.preventDefault();
+        submit();
+    });
 
     function submit() {
-        if (!input.files.length) return;
-        // Use XHR so we get progress events; the server still gets a normal
-        // multipart POST and redirects back here on success.
+        if (!input.files.length || button.disabled) return;
         const fd = new FormData(form);
         const xhr = new XMLHttpRequest();
         xhr.open('POST', form.action);
+        button.disabled = true;
+        message.hidden = true;
         bar.style.display = 'block';
         fill.style.width = '0%';
         xhr.upload.addEventListener('progress', e => {
             if (e.lengthComputable) fill.style.width = ((e.loaded/e.total)*100).toFixed(1) + '%';
         });
         xhr.addEventListener('load', () => {
-            // Server returns a redirect (302) → just reload to pick up the new list and flash.
-            window.location.reload();
+            const result = new DOMParser().parseFromString(xhr.responseText, 'text/html');
+            const error = result.querySelector('.flash.error');
+            if (error) {
+                uploadFailed(error.textContent.trim());
+            } else if (new URL(xhr.responseURL, location.href).pathname === '{{ url_for("admin_login") }}') {
+                location.assign(xhr.responseURL);
+            } else if (xhr.status >= 200 && xhr.status < 300) {
+                window.location.reload();
+            } else {
+                uploadFailed(xhr.status === 413 ? 'This video exceeds the upload limit.' : 'Upload failed.');
+            }
         });
-        xhr.addEventListener('error', () => {
-            alert('Upload failed.');
-            bar.style.display = 'none';
-        });
+        xhr.addEventListener('error', () => uploadFailed('Upload failed. Check your connection.'));
         xhr.send(fd);
+
+        function uploadFailed(text) {
+            button.disabled = false;
+            bar.style.display = 'none';
+            message.textContent = text;
+            message.hidden = false;
+        }
     }
 })();
 
@@ -142,29 +162,34 @@ function renameVideo(currentName) {
     f.submit();
 }
 
+document.querySelectorAll('[data-rename]').forEach(button => {
+    button.addEventListener('click', () => renameVideo(button.dataset.rename));
+});
+document.querySelectorAll('[data-delete]').forEach(form => {
+    form.addEventListener('submit', event => {
+        if (!confirm('Delete ' + form.dataset.delete + '?')) event.preventDefault();
+    });
+});
+
 // Poll the transcode-status endpoint while any file is in progress so
 // the badges update without forcing the user to reload.
 (function() {
-    function active() {
-        return Array.from(document.querySelectorAll('[data-tx-badge]'))
-            .some(el => /Transcoding/i.test(el.textContent));
-    }
-    if (!active()) return;
-    let consecutiveDone = 0;
+    const pending = Array.from(document.querySelectorAll('[data-transcoding]'),
+        badge => badge.closest('tr').dataset.name);
+    if (!pending.length) return;
     const tick = async () => {
         try {
             const r = await fetch('{{ url_for("admin_video_status") }}', { credentials: 'same-origin' });
+            if (!r.ok) throw new Error('Could not load conversion status');
             const data = await r.json();
             // If something newly finished we just reload — that's the
             // simplest way to reflect filename changes (e.g. .mov -> .mp4).
-            for (const [name, status] of Object.entries(data)) {
-                if (status === 'done' || status === 'failed') {
-                    consecutiveDone++;
-                }
+            if (pending.some(name => data[name] === 'done' || data[name] === 'failed')) {
+                window.location.reload();
+                return;
             }
-            if (consecutiveDone > 0) { window.location.reload(); return; }
         } catch (e) { /* swallow */ }
-        if (active()) setTimeout(tick, 3000);
+        setTimeout(tick, 3000);
     };
     setTimeout(tick, 3000);
 })();

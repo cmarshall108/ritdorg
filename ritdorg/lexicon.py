@@ -246,6 +246,18 @@ def get_entry(lang: str, strongs_id: str) -> dict | None:
     return entries.get(f"{head}{num}") or entries.get(f"{head}{int(num):04d}")
 
 
+def find_lemma(lang: str, word: str) -> list[dict]:
+    """Return exact lemma matches, preferring the supplied vowel marks."""
+    entries = _load(lang) or {}
+    key = _search_key(lang, word)
+    matches = [
+        entries[sid] for sid in dict.fromkeys(_index.get(lang, {}).get(key, []))
+        if _search_key(lang, entries[sid]["lemma"]) == key
+    ]
+    exact = [entry for entry in matches if entry["lemma"] == word]
+    return exact or matches
+
+
 def search(lang: str, query: str, *, limit: int = 50) -> list[dict]:
     """Search the lexicon by lemma, transliteration, pronunciation, or
     free-text gloss. Returns a list of normalized entries (best matches
