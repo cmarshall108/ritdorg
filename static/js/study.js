@@ -1265,7 +1265,9 @@
                 : 'Greek NT not installed yet — drop the corpus into static/data/bible/sblgnt/ to enable.';
         });
         $('#st-clear-tts').addEventListener('click', () => {
-            try { caches.delete('ritd-tts-v1'); } catch (_) {}
+            ['ritd-tts-v1', 'ritd-tts-v2', 'ritd-tts-verses-v1'].forEach((name) => {
+                try { caches.delete(name); } catch (_) {}
+            });
             toast('Cleared');
         });
     };

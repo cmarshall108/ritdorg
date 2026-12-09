@@ -882,6 +882,86 @@ def tts_busy_response():
     return response
 
 
+def _tts_scripture_request():
+    """Canonical verse for a scripture request, or None for free text.
+
+    Read-aloud names the book, chapter, verse, and translation so the
+    saved recording can be reused. The on-screen text is ignored because
+    small markup differences would otherwise synthesize the same verse again.
+    """
+    book = (request.args.get('book') or '').strip()
+    translation = (request.args.get('translation') or '').strip()
+    chapter_raw = (request.args.get('chapter') or '').strip()
+    verse_raw = (request.args.get('verse') or '').strip()
+    if not any((book, translation, chapter_raw, verse_raw)):
+        return None
+    if not all((book, translation, chapter_raw, verse_raw)):
+        abort(400, 'book, chapter, verse, and translation are required together')
+    if book not in ALL_BOOKS:
+        abort(400, 'unknown book')
+    try:
+        chapter = int(chapter_raw)
+        verse = int(verse_raw)
+    except ValueError:
+        abort(400, 'chapter and verse must be integers')
+    if chapter < 1 or chapter > ALL_BOOKS[book]['chapters'] or verse < 1:
+        abort(400, 'chapter or verse out of range')
+    verses = _safe_get_verses(translation, book, chapter) or {}
+    raw = verses.get(verse)
+    if raw is None:
+        raw = verses.get(str(verse))
+    if not str(raw or '').strip():
+        abort(404, 'verse not found')
+    return {
+        'translation': translation,
+        'book': book,
+        'chapter': chapter,
+        'verse': verse,
+        'text': str(raw).strip(),
+    }
+
+
+def _serve_tts_audio(audio_bytes, cached, etag=None):
+    resp = Response(audio_bytes, mimetype='audio/mpeg')
+    if etag:
+        resp.set_etag(etag)
+        resp.headers['Cache-Control'] = 'public, no-cache'
+    else:
+        resp.headers['Cache-Control'] = 'public, max-age=86400'
+    if cached:
+        resp.headers['X-TTS-Cache'] = 'hit'
+    return resp
+
+
+def _saved_scripture_audio(scripture, voice_key, text):
+    """Return a saved scripture recording, or a 304 when it has not changed."""
+    if not scripture:
+        return None
+    audio = study.tts_scripture_lookup(
+        scripture['translation'], scripture['book'], scripture['chapter'],
+        scripture['verse'], voice_key, text,
+    )
+    if not audio:
+        return None
+    etag = study.tts_scripture_etag(text)
+    if etag in request.if_none_match:
+        resp = make_response('', 304)
+        resp.set_etag(etag)
+        resp.headers['Cache-Control'] = 'public, no-cache'
+        resp.headers['X-TTS-Cache'] = 'hit'
+        return resp
+    return _serve_tts_audio(audio, True, etag)
+
+
+def _store_scripture_audio(scripture, voice_key, text, audio_bytes):
+    if not scripture or not audio_bytes:
+        return
+    study.tts_scripture_store(
+        scripture['translation'], scripture['book'], scripture['chapter'],
+        scripture['verse'], voice_key, text, audio_bytes,
+    )
+
+
 @app.route('/api/tts')
 def tts_audio():
     """Server-side TTS. Returns MP3 audio for the given text in the
@@ -903,8 +983,12 @@ def tts_audio():
               Whitelist-validated to belong to a supported language.
       tld   — gTTS top-level domain accent, only used when falling back
               to gTTS or when voice='gtts'.
+      book, chapter, verse, translation — when all four are present, the
+              canonical verse is spoken and the MP3 is saved for that
+              scripture, translation, and voice. Later plays reuse the file.
     """
-    text = (request.args.get('text') or '').strip()
+    scripture = _tts_scripture_request()
+    text = scripture['text'] if scripture else (request.args.get('text') or '').strip()
     lang_raw = (request.args.get('lang') or 'en').strip()
     lang = lang_raw.split('-')[0].lower()
     voice = (request.args.get('voice') or '').strip()
@@ -914,7 +998,7 @@ def tts_audio():
     if tld not in ALLOWED_TLDS:
         tld = 'com'
 
-    if not text:
+    if not text and not scripture:
         abort(400, 'text required')
 
     # Sanitize control / bidi / cantillation marks before sending to any
@@ -945,15 +1029,16 @@ def tts_audio():
             engine = 'gtts'
 
     if engine == 'edge':
+        saved = _saved_scripture_audio(scripture, voice, text)
+        if saved is not None:
+            return saved
         try:
             audio_bytes, cached = study.tts_cached_synthesize(
                 text, lang, voice, lambda: _synthesize_edge(text, voice)
             )
-            resp = Response(audio_bytes, mimetype='audio/mpeg')
-            resp.headers['Cache-Control'] = 'public, max-age=86400'
-            if cached:
-                resp.headers['X-TTS-Cache'] = 'hit'
-            return resp
+            _store_scripture_audio(scripture, voice, text, audio_bytes)
+            etag = study.tts_scripture_etag(text) if scripture else None
+            return _serve_tts_audio(audio_bytes, cached, etag)
         except study.TTSBusyError:
             return tts_busy_response()
         except Exception as e:
@@ -969,6 +1054,11 @@ def tts_audio():
     # gTTS fallback path.
     GTTS_LANG_ALIAS = {'he': 'iw', 'jv': 'jw'}
     glang = GTTS_LANG_ALIAS.get(lang, lang)
+    gtts_voice = f'gtts:{tld}'
+    saved = _saved_scripture_audio(scripture, gtts_voice, text)
+    if saved is not None:
+        return saved
+
     def synthesize_google():
         from gtts import gTTS
         import io
@@ -978,13 +1068,11 @@ def tts_audio():
 
     try:
         audio_bytes, cached = study.tts_cached_synthesize(
-            text, lang, f'gtts:{tld}', synthesize_google
+            text, lang, gtts_voice, synthesize_google
         )
-        resp = Response(audio_bytes, mimetype='audio/mpeg')
-        resp.headers['Cache-Control'] = 'public, max-age=86400'
-        if cached:
-            resp.headers['X-TTS-Cache'] = 'hit'
-        return resp
+        _store_scripture_audio(scripture, gtts_voice, text, audio_bytes)
+        etag = study.tts_scripture_etag(text) if scripture else None
+        return _serve_tts_audio(audio_bytes, cached, etag)
     except study.TTSBusyError:
         return tts_busy_response()
     except Exception as e:

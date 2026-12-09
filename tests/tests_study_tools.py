@@ -217,16 +217,23 @@ class StudyToolsTestCase(unittest.TestCase):
     # --- Audio clip (#13) ---
     def test_audio_clip(self):
         with (
+            tempfile.TemporaryDirectory() as cache,
+            patch("ritdorg.study._TTS_CACHE_DIR", cache),
             patch("ritdorg.study.tts_cache_lookup", return_value=None),
             patch("ritdorg.study.tts_cache_store"),
-            patch("ritdorg.app._synthesize_edge", return_value=b"test-mp3"),
+            patch("ritdorg.app._synthesize_edge", return_value=b"test-mp3") as synthesize,
         ):
             r = self.client.get(
+                "/api/clip?book=Genesis&chapter=1&from=1&to=2&translation=NIV"
+            )
+            again = self.client.get(
                 "/api/clip?book=Genesis&chapter=1&from=1&to=2&translation=NIV"
             )
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.mimetype, "audio/mpeg")
         self.assertGreater(len(r.data), 0)
+        self.assertEqual(again.data, r.data)
+        self.assertEqual(synthesize.call_count, 2)
 
     def test_audio_clip_limits_and_unavailable_service(self):
         r = self.client.get(
@@ -238,6 +245,8 @@ class StudyToolsTestCase(unittest.TestCase):
         )
         self.assertEqual(r.status_code, 400)
         with (
+            tempfile.TemporaryDirectory() as cache,
+            patch("ritdorg.study._TTS_CACHE_DIR", cache),
             patch("ritdorg.study.tts_cache_lookup", return_value=None),
             patch("ritdorg.study.tts_cache_store"),
             patch("ritdorg.app._synthesize_edge", side_effect=RuntimeError("offline")),

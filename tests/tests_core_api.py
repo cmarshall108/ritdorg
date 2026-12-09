@@ -306,6 +306,7 @@ class CoreAPITestCase(unittest.TestCase):
         self.assertIn("this._ttsGen = (this._ttsGen || 0) + 1;", js_text)
         self.assertIn("this.speakViaServer(item, myGen);", js_text)
         self.assertIn("if (myGen !== this._ttsGen) return;", js_text)
+        self.assertIn("&translation=${encodeURIComponent(translation)}", js_text)
 
 
 class TTSVoiceSelectionTestCase(unittest.TestCase):
@@ -452,6 +453,40 @@ class TTSVoiceSelectionTestCase(unittest.TestCase):
             patch("ritdorg.app._synthesize_edge", side_effect=synthesize),
         ):
             asyncio.run(exercise())
+
+    def test_scripture_audio_is_saved_and_reused_for_each_translation(self):
+        texts = {
+            "NIV": "For God so loved the world",
+            "ESV": "For God so loved the world, that he gave his only Son",
+        }
+
+        def verses(translation, book, chapter):
+            return {16: texts[translation]}
+
+        with (
+            tempfile.TemporaryDirectory() as cache,
+            patch("ritdorg.study._TTS_CACHE_DIR", cache),
+            patch("ritdorg.app._safe_get_verses", side_effect=verses),
+            patch("ritdorg.app._synthesize_edge", side_effect=lambda text, voice: text.encode()) as synthesize,
+        ):
+            client = app.test_client()
+            url = "/api/tts?book=John&chapter=3&verse=16&translation=NIV&lang=en&text=ignore%20this"
+            first = client.get(url)
+            second = client.get(url)
+            other = client.get("/api/tts?book=John&chapter=3&verse=16&translation=ESV&lang=en")
+            self.assertEqual(first.status_code, 200)
+            self.assertEqual(first.data, b"For God so loved the world")
+            self.assertEqual(second.data, first.data)
+            self.assertEqual(second.headers["X-TTS-Cache"], "hit")
+            self.assertEqual(other.data, texts["ESV"].encode())
+            self.assertEqual(synthesize.call_count, 2)
+            fresh = client.get(url, headers={"If-None-Match": first.headers["ETag"]})
+            self.assertEqual(fresh.status_code, 304)
+            self.assertEqual(synthesize.call_count, 2)
+            texts["NIV"] = "For God loved the world"
+            revised = client.get(url)
+            self.assertEqual(revised.data, b"For God loved the world")
+            self.assertEqual(synthesize.call_count, 3)
 
     def test_selected_voice_is_sent_to_the_synthesizer(self):
         with (

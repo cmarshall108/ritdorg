@@ -4649,6 +4649,28 @@ class BibleReader {
         speakChunk();
     }
 
+    // Stable address for a verse recording. The server saves one MP3 per
+    // scripture, translation, and voice, then replays that file.
+    ttsAudioUrl(item) {
+        const lang = (item.lang || 'en').split('-')[0];
+        const tld = (this.ttsSettings && this.ttsSettings.tld) || 'com';
+        const onlineVoice = (this.ttsSettings && this.ttsSettings.onlineVoice
+                             && this.ttsSettings.onlineVoice[lang]) || '';
+        let url = `/api/tts?v=3&lang=${encodeURIComponent(lang)}`
+            + `&tld=${encodeURIComponent(tld)}`;
+        if (onlineVoice) url += `&voice=${encodeURIComponent(onlineVoice)}`;
+        const verse = parseInt(item.verse, 10);
+        const translation = item.translation;
+        if (this.currentBook && this.currentChapter && verse > 0 && translation) {
+            return url
+                + `&book=${encodeURIComponent(this.currentBook)}`
+                + `&chapter=${encodeURIComponent(this.currentChapter)}`
+                + `&verse=${verse}`
+                + `&translation=${encodeURIComponent(translation)}`;
+        }
+        return url + `&text=${encodeURIComponent(item.text || '')}`;
+    }
+
     speakViaServer(item, myGen = this._ttsGen) {
         try {
             if (this.ttsAudio) {
@@ -4658,16 +4680,7 @@ class BibleReader {
                     this.ttsAudio.pause();
                 } catch {}
             }
-            const lang = (item.lang || 'en').split('-')[0];
-            const tld = (this.ttsSettings && this.ttsSettings.tld) || 'com';
-            // User-chosen Microsoft Edge neural voice for this language,
-            // if any. Server falls back to a sane per-language default.
-            const onlineVoice = (this.ttsSettings && this.ttsSettings.onlineVoice
-                                 && this.ttsSettings.onlineVoice[lang]) || '';
-            let url = `/api/tts?v=2&lang=${encodeURIComponent(lang)}`
-                + `&tld=${encodeURIComponent(tld)}`
-                + `&text=${encodeURIComponent(item.text)}`;
-            if (onlineVoice) url += `&voice=${encodeURIComponent(onlineVoice)}`;
+            const url = this.ttsAudioUrl(item);
             const audio = new Audio(url);
             audio.playbackRate = this.playbackRate || 1;
             audio.preload = 'auto';

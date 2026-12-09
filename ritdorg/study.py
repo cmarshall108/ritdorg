@@ -1208,26 +1208,96 @@ def tts_cache_lookup(text: str, lang: str, voice: str) -> Optional[bytes]:
     return None
 
 
-def tts_cache_store(text: str, lang: str, voice: str, mp3: bytes) -> None:
-    if not mp3:
-        return
-    key = hashlib.sha256(f"{lang}|{voice}|{text}".encode("utf-8")).hexdigest()
-    path = os.path.join(_tts_cache_dir(), key + ".mp3")
+def _tts_write_mp3(path: str, mp3: bytes) -> None:
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
     temp_path = None
     try:
-        with tempfile.NamedTemporaryFile(dir=_tts_cache_dir(), delete=False) as f:
-            temp_path = f.name
-            f.write(mp3)
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as handle:
+            temp_path = handle.name
+            handle.write(mp3)
         os.replace(temp_path, path)
         temp_path = None
-    except Exception as exc:  # pragma: no cover
-        logger.warning("tts cache store failed for %s: %s", key, exc)
     finally:
         if temp_path is not None:
             try:
                 os.unlink(temp_path)
             except OSError as exc:
                 logger.warning("tts cache temporary file cleanup failed: %s", exc)
+
+
+def tts_cache_store(text: str, lang: str, voice: str, mp3: bytes) -> None:
+    if not mp3:
+        return
+    key = hashlib.sha256(f"{lang}|{voice}|{text}".encode("utf-8")).hexdigest()
+    path = os.path.join(_tts_cache_dir(), key + ".mp3")
+    try:
+        _tts_write_mp3(path, mp3)
+    except Exception as exc:  # pragma: no cover
+        logger.warning("tts cache store failed for %s: %s", key, exc)
+
+
+def tts_scripture_etag(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def _tts_path_part(value: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", (value or "").strip()).strip("-._")
+    cleaned = re.sub(r"-{2,}", "-", cleaned)
+    return (cleaned or "unknown")[:96]
+
+
+def tts_scripture_path(
+    translation: str, book: str, chapter: int, verse: int, voice: str, text: str
+) -> str:
+    """Stable file for one scripture, translation, and voice."""
+    folder = os.path.join(
+        _tts_cache_dir(),
+        "scripture",
+        _tts_path_part(translation),
+        _tts_path_part(book),
+        str(int(chapter)),
+    )
+    name = f"{int(verse)}--{_tts_path_part(voice)}--{tts_scripture_etag(text)}.mp3"
+    return os.path.join(folder, name)
+
+
+def tts_scripture_lookup(
+    translation: str, book: str, chapter: int, verse: int, voice: str, text: str
+) -> Optional[bytes]:
+    path = tts_scripture_path(translation, book, chapter, verse, voice, text)
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "rb") as handle:
+            audio = handle.read()
+    except OSError as exc:
+        logger.debug("scripture audio read failed for %s: %s", path, exc)
+        return None
+    return audio or None
+
+
+def tts_scripture_store(
+    translation: str, book: str, chapter: int, verse: int, voice: str, text: str,
+    mp3: bytes,
+) -> None:
+    """Save scripture audio and drop an older recording of the same verse."""
+    if not mp3 or not text:
+        return
+    path = tts_scripture_path(translation, book, chapter, verse, voice, text)
+    try:
+        _tts_write_mp3(path, mp3)
+        folder = os.path.dirname(path)
+        prefix = f"{int(verse)}--{_tts_path_part(voice)}--"
+        current = os.path.basename(path)
+        for name in os.listdir(folder):
+            if name.startswith(prefix) and name != current:
+                try:
+                    os.unlink(os.path.join(folder, name))
+                except OSError as exc:
+                    logger.warning("old scripture audio cleanup failed: %s", exc)
+    except Exception as exc:  # pragma: no cover
+        logger.warning("scripture audio store failed for %s %s %s: %s", book, chapter, verse, exc)
 
 
 def tts_cached_synthesize(
@@ -1327,6 +1397,10 @@ def audio_clip():
         # Strip cantillation/nikud — same sanitization the /api/tts uses.
         txt = re.sub(r"[\u200B-\u200F\u202A-\u202E\uFEFF]", "", txt)
         txt = re.sub(r"[\u0591-\u05AF]", "", txt)
+        saved = tts_scripture_lookup(translation, book, chapter, v, voice, txt)
+        if saved:
+            parts.append(saved)
+            continue
         try:
             mp3, _ = tts_cached_synthesize(
                 txt, lang, voice, lambda: _synthesize_edge(txt, voice)
@@ -1336,6 +1410,7 @@ def audio_clip():
         except Exception as e:
             current_app.logger.warning("clip TTS failed v=%s: %s", v, e)
             continue
+        tts_scripture_store(translation, book, chapter, v, voice, txt, mp3)
         parts.append(mp3)
     if not parts:
         return jsonify({"error": "no audio produced"}), 503
