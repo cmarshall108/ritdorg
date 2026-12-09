@@ -11,6 +11,16 @@ set -eu
 
 cd "$(dirname "$0")/.."
 
+# Only one keeper may run. A second copy used to start its own server and
+# then kill whatever was already listening on the app port, which left
+# nginx with nothing to proxy and the site returning 502.
+LOCK_FILE="${LOCK_FILE:-/tmp/ritdorg-auto-redeploy.lock}"
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
+  echo "Another auto_redeploy is already running; leaving it in place." >&2
+  exit 0
+fi
+
 # ---------------------------------------------------------------------------
 # Config (override via environment)
 # ---------------------------------------------------------------------------
@@ -205,6 +215,16 @@ start_keeper() {
       started_at=$(date +%s 2>/dev/null || echo 0)
 
       # RITD_NO_CONSOLE_LOG avoids duplicate StreamHandler lines in server.log.
+      # Mail credentials stay outside the repo, in /etc/ritdorg/smtp.env.
+      if [ -f /etc/ritdorg/smtp.env ]; then
+        set -a
+        # shellcheck disable=SC1091
+        . /etc/ritdorg/smtp.env
+        set +a
+      fi
+      export PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-https://www.ritd.org}"
+      export SMTP_SSL_VERIFY="${SMTP_SSL_VERIFY:-no}"
+      export CONTACT_EMAIL="${CONTACT_EMAIL:-hebrew@ritd.org}"
       set +e
       RITD_NO_CONSOLE_LOG=1 "$PYTHON_BIN" -c "$SERVER_CMD" >> "$LOG_FILE" 2>&1
       code=$?

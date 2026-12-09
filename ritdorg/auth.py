@@ -285,6 +285,11 @@ def init_db() -> None:
         for column in ("published_title", "published_html", "published_at"):
             if column not in page_columns:
                 c.execute(f"ALTER TABLE page_content ADD COLUMN {column} TEXT")
+        user_columns = {r[1] for r in c.execute("PRAGMA table_info(users)")}
+        if "mail_opt_out" not in user_columns:
+            c.execute(
+                "ALTER TABLE users ADD COLUMN mail_opt_out INTEGER NOT NULL DEFAULT 0"
+            )
 
 
 
@@ -384,6 +389,28 @@ def list_users(search: str = "", limit: int = 200) -> list[sqlite3.Row]:
 def delete_user(user_id: int) -> None:
     with _connect() as c:
         c.execute("DELETE FROM users WHERE id = ?", (user_id,))
+
+
+def list_subscriber_emails() -> list[str]:
+    """Emails that asked to hear from RITD and have not unsubscribed."""
+    with _connect() as c:
+        rows = c.execute(
+            "SELECT email FROM users WHERE COALESCE(mail_opt_out, 0) = 0 "
+            "ORDER BY id"
+        ).fetchall()
+    return [row["email"] for row in rows]
+
+
+def set_mail_opt_out(email: str, opted_out: bool = True) -> bool:
+    normalized = normalize_email(email)
+    if not normalized:
+        return False
+    with _connect() as c:
+        cur = c.execute(
+            "UPDATE users SET mail_opt_out = ? WHERE email = ?",
+            (1 if opted_out else 0, normalized),
+        )
+        return cur.rowcount > 0
 
 
 def stats() -> dict:

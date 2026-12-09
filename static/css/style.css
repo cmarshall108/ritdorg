@@ -80,6 +80,8 @@
 
 html {
     scroll-behavior: smooth;
+    overflow-y: auto;
+    overflow-x: clip;
 }
 
 body {
@@ -89,7 +91,9 @@ body {
         var(--bg-primary);
     color: var(--text-primary);
     min-height: 100vh;
-    overflow-x: hidden;
+    /* clip (not hidden) keeps horizontal overflow from creating a scroll
+       container that swallows vertical scrolling on some browsers. */
+    overflow-x: clip;
     line-height: 1.5;
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
@@ -359,6 +363,18 @@ body {
     overflow: hidden;
 }
 
+body:not(.bible-reader) {
+    overflow-y: auto;
+}
+
+body:not(.bible-reader) .main-content,
+body:not(.bible-reader) .content-wrapper,
+body:not(.bible-reader) .page-content {
+    height: auto;
+    max-height: none;
+    overflow: visible;
+}
+
 .content-wrapper {
     flex: 1;
     min-width: 0;
@@ -408,6 +424,39 @@ body {
     color: var(--accent-primary);
     text-decoration: none;
 }
+
+.contact-form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 28px;
+    max-width: 36rem;
+}
+.contact-form h2 { margin-bottom: 0; }
+.contact-form input,
+.contact-form textarea {
+    width: 100%;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font: inherit;
+}
+.contact-form button {
+    align-self: flex-start;
+    margin-top: 8px;
+    padding: 10px 18px;
+    border: 0;
+    border-radius: 8px;
+    background: var(--accent-primary);
+    color: var(--on-accent, #fff);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+}
+.flash-note { margin: 0; }
+.flash-note-error { color: #b91c1c; }
 
 .page-content a:hover {
     text-decoration: underline;
@@ -1057,20 +1106,20 @@ mark.search-term {
 }
 
 .reader-view.active,
-.parallel-view.active {
-    display: block;
-}
-
+.parallel-view.active,
 .video-view.active {
     display: flex;
+    flex-direction: column;
+    min-height: 0;
 }
 
 .book-container {
     display: flex;
     justify-content: center;
     align-items: center;
-    min-height: calc(100vh - var(--chrome-height) - 32px);
-    min-height: calc(100dvh - var(--chrome-height) - 32px);
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: 100%;
     perspective: 2000px;
 }
 
@@ -1085,7 +1134,8 @@ mark.search-term {
 .book-3d {
     position: relative;
     width: min(900px, calc(100vw - var(--sidebar-width) - 80px));
-    height: min(600px, calc(100vh - var(--chrome-height) - 80px));
+    height: min(600px, 100%);
+    max-height: 100%;
     transform-style: preserve-3d;
     transform: rotateX(5deg);
     transition: transform var(--transition-slow);
@@ -1199,12 +1249,13 @@ mark.search-term {
     right: 0;
 }
 
-.page-content {
+.page > .page-content {
     padding: 40px 50px;
     height: 100%;
     display: flex;
     flex-direction: column;
     position: relative;
+    overflow: hidden;
 }
 
 .page-header {
@@ -1233,6 +1284,7 @@ mark.search-term {
 
 .verses {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
     padding-right: 10px;
 }
@@ -1394,12 +1446,12 @@ mark.search-term {
     display: flex;
     flex-direction: column;
     gap: 20px;
-    max-width: 1600px;
     width: 100%;
     margin: 0 auto;
-    height: calc(100vh - var(--chrome-height) - 33px);
-    height: calc(100dvh - var(--chrome-height) - 33px);
-    max-width: 100%;
+    flex: 1 1 auto;
+    height: auto;
+    min-height: 0;
+    max-height: 100%;
     position: relative;
     box-sizing: border-box;
 }
@@ -1811,8 +1863,8 @@ body.focus-reading-mode .sync-header {
 }
 
 body.focus-reading-mode .video-container {
-    height: calc(100vh - 24px);
-    height: calc(100dvh - 24px);
+    height: auto;
+    max-height: 100%;
 }
 
 /* Video player visible state - side by side with text */
@@ -2159,8 +2211,10 @@ body.focus-reading-mode .video-container {
 .parallel-container {
     max-width: 1600px;
     margin: 0 auto;
-    height: calc(100vh - var(--chrome-height) - 32px);
-    height: calc(100dvh - var(--chrome-height) - 32px);
+    flex: 1 1 auto;
+    height: auto;
+    min-height: 0;
+    max-height: 100%;
     display: flex;
     flex-direction: column;
     min-width: 0;
@@ -2245,6 +2299,7 @@ body.focus-reading-mode .video-container {
 .parallel-column {
     flex: 1;
     min-width: 0;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -2325,6 +2380,8 @@ body.focus-reading-mode .video-container {
 
 .column-verses {
     flex: 1;
+    min-height: 0;
+    width: 100%;
     padding: 24px;
     overflow-y: auto;
 }
@@ -2378,6 +2435,7 @@ body.focus-reading-mode .video-container {
 .sync-column {
     flex: 1;
     min-width: 0;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -2455,6 +2513,10 @@ body.focus-reading-mode .video-container {
 
 .sync-verses {
     flex: 1;
+    min-height: 0;
+    width: 100%;
+    max-width: none;
+    margin: 0;
     padding: clamp(18px, 2.5vw, 36px) clamp(20px, 3vw, 48px);
     overflow-y: auto;
     font-family: var(--font-reader);
@@ -2467,17 +2529,24 @@ body.focus-reading-mode .video-container {
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
     font-feature-settings: "kern" 1, "liga" 1;
-    max-width: min(78ch, 100%);
-    margin: 0 auto;
     box-sizing: border-box;
+}
+
+.sync-text-dual .sync-verse {
+    max-width: min(78ch, 100%);
+    margin-left: auto;
+    margin-right: auto;
 }
 
 /* When only one column is visible (Hebrew-only or other-only), let the
    text breathe a lot more on wide screens so it doesn't sit in a tiny
    centered ribbon. */
 .sync-text-dual.single-column .sync-verses {
-    max-width: min(92ch, 100%);
     font-size: clamp(1.1rem, 0.95rem + 0.6vw, 1.75rem);
+}
+
+.sync-text-dual.single-column .sync-verse {
+    max-width: min(92ch, 100%);
 }
 
 /* Hebrew rendering needs slightly more vertical room for niqqud. */
@@ -2909,7 +2978,8 @@ body.focus-reading-mode .video-container {
     }
 
     body.nav-menu-open:not(.focus-reading-mode) .video-container {
-        height: calc(100dvh - var(--header-height) - 57px - var(--open-nav-height, 220px) - 16px);
+        height: auto;
+        max-height: 100%;
     }
 
     .bible-reader .nav-container {
@@ -2935,8 +3005,8 @@ body.focus-reading-mode .video-container {
     }
 
     .video-container {
-        height: calc(100vh - var(--header-height) - 57px - 32px);
-        height: calc(100dvh - var(--header-height) - 57px - 32px);
+        height: auto;
+        max-height: 100%;
         gap: 12px;
     }
 
@@ -3039,8 +3109,8 @@ body.focus-reading-mode .video-container {
     }
 
     .video-container {
-        height: calc(100vh - var(--header-height) - 57px - 20px);
-        height: calc(100dvh - var(--header-height) - 57px - 20px);
+        height: auto;
+        max-height: 100%;
     }
 
     .sync-text-dual {
@@ -3118,8 +3188,8 @@ body.focus-reading-mode .video-container {
     }
 
     .video-container {
-        height: calc(100vh - var(--header-height) - 57px - 12px);
-        height: calc(100dvh - var(--header-height) - 57px - 12px);
+        height: auto;
+        max-height: 100%;
     }
 
     .sync-header {
@@ -3222,6 +3292,7 @@ body.focus-reading-mode .video-container {
     backdrop-filter: blur(2px);
     -webkit-backdrop-filter: blur(2px);
     z-index: 9998;
+    pointer-events: none;
 }
 .email-prompt {
     position: fixed;

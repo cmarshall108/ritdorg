@@ -1,10 +1,10 @@
 /* Cache public reading data without storing personalized pages or media. */
-const SHELL = 'ritd-static-v11';
+const SHELL = 'ritd-static-v12';
 const CHAPTERS = 'ritd-chapters-v2';
 const TTS = 'ritd-tts-v2';
 const TTS_VERSES = 'ritd-tts-verses-v1';
 const ASSETS = [
-    '/static/css/style.css', '/static/css/style.css?v=8', '/static/css/study.css',
+    '/static/css/style.css', '/static/css/style.css?v=9', '/static/css/study.css',
     '/static/js/app.js?v=11', '/static/js/userdata.js', '/static/js/study.js',
     '/static/js/tooltips.js', '/static/js/tutorial.js', '/static/js/email-prompt.js',
     '/static/js/analytics-tracker.js', '/static/images/ritd-logo.png',

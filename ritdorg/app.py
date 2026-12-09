@@ -14,6 +14,7 @@ from flask import (
     redirect, url_for, session, flash, g, make_response, abort,
     send_from_directory,
 )
+import html as html_lib
 import json
 import logging
 import secrets
@@ -77,6 +78,7 @@ from . import bible_fetcher
 from . import bible_xml
 from . import lexicon
 from . import auth
+from . import mailer
 from . import video_transcode
 from . import study
 from .publishing import clean_page, render_newsletter
@@ -385,7 +387,7 @@ def service_worker():
 @app.route('/favicon.ico')
 def favicon():
     return send_from_directory(
-        os.path.join(app.root_path, 'static', 'images'),
+        os.path.join(app.static_folder, 'images'),
         'ritd-logo.png',
     )
 
@@ -1657,6 +1659,42 @@ _EDITABLE_ROUTES = {
 }
 
 
+def _flash_delivery(result: dict, *, posted: str) -> None:
+    if result.get("skipped"):
+        flash(f"{posted}. Mail is not configured, so subscribers were not emailed.", "info")
+    elif result.get("failed") and not result.get("sent"):
+        flash(f"{posted}, but the emails could not be sent.", "error")
+    elif result.get("failed"):
+        flash(
+            f"{posted} and emailed {result['sent']} subscriber(s). "
+            f"{result['failed']} could not be delivered.",
+            "info",
+        )
+    else:
+        flash(f"{posted} and emailed {result['sent']} subscriber(s).", "info")
+
+
+def _announce_newsletter(item: dict) -> None:
+    if not item:
+        flash("Published.", "info")
+        return
+    link = mailer.public_base_url() + url_for("newsletter_detail", slug=item["slug"])
+    title = item.get("title") or "Newsletter"
+    subtitle = (item.get("subtitle") or "").strip()
+    body = clean_page(item.get("body_html") or "") or ""
+    text = title + ("\n" + subtitle if subtitle else "") + f"\n\n{link}\n"
+    markup = (
+        f"<h1>{html_lib.escape(title)}</h1>"
+        + (f"<p>{html_lib.escape(subtitle)}</p>" if subtitle else "")
+        + body
+        + f'<p><a href="{html_lib.escape(link)}">Read it on RITDorg</a></p>'
+    )
+    _flash_delivery(
+        mailer.notify_subscribers(subject=title, text=text, html_body=markup),
+        posted="Newsletter published",
+    )
+
+
 def _page_url(slug: str) -> str:
     endpoint = _EDITABLE_ROUTES.get(slug)
     return url_for(endpoint) if endpoint else url_for("custom_page", slug=slug)
@@ -1709,9 +1747,51 @@ def newsletter_detail(slug):
 def founders():
     return _render_page('founders', fallback='founders.html')
 
-@app.route('/contact')
+@app.route('/contact', methods=['GET', 'POST'])
 def contact():
+    if request.method == 'POST':
+        name = (request.form.get('name') or '').strip()[:120]
+        email = auth.normalize_email((request.form.get('email') or '').strip())
+        message = (request.form.get('message') or '').strip()[:5000]
+        if not email or not message:
+            flash('Please enter a valid email and a message.', 'error')
+        else:
+            try:
+                auth.get_or_create_user(email)
+            except Exception:
+                logger.exception('contact form could not save %s', email)
+            safe_name = html_lib.escape(name or 'A visitor')
+            safe_email = html_lib.escape(email)
+            safe_message = html_lib.escape(message).replace('\n', '<br>')
+            result = mailer.send_to_office(
+                subject=f'RITDorg contact from {name or email}',
+                text=f'From: {name or "(no name)"}\nEmail: {email}\n\n{message}\n',
+                html_body=(
+                    f'<p><strong>{safe_name}</strong> '
+                    f'(<a href="mailto:{safe_email}">{safe_email}</a>) wrote:</p>'
+                    f'<p>{safe_message}</p>'
+                ),
+                reply_to=email,
+            )
+            if result['sent']:
+                flash('Thank you. Your message is on its way, and your email is on the update list.', 'info')
+            elif result['skipped']:
+                flash('Your email is saved. The message could not be delivered because mail is not configured.', 'error')
+            else:
+                flash('Your email is saved. The message could not be delivered just now. Please try again.', 'error')
+        return redirect(url_for('contact'))
     return _render_page('contact', fallback='contact.html')
+
+
+@app.route('/email/unsubscribe')
+def email_unsubscribe():
+    email = auth.normalize_email((request.args.get('email') or '').strip())
+    token = request.args.get('token') or ''
+    if email and mailer.token_matches(email, token) and auth.set_mail_opt_out(email, True):
+        message = f'{email} will no longer receive RITDorg updates.'
+    else:
+        message = 'This unsubscribe link is not valid.'
+    return render_template('unsubscribe.html', message=message)
 
 @app.route('/hebrew-lessons')
 def hebrew_lessons():
@@ -2155,7 +2235,11 @@ def admin_newsletter_new():
         nid = auth.create_newsletter(
             title or "Untitled", subtitle, body_md, body_html, publish=publish,
         )
-        flash(("Published." if publish else "Draft saved."), "info")
+        if publish:
+            item = auth.get_newsletter(nid)
+            _announce_newsletter(item)
+        else:
+            flash("Draft saved.", "info")
         return redirect(url_for("admin_newsletter_edit", newsletter_id=nid))
     return render_template("admin/newsletter_edit.html", newsletter=None)
 
@@ -2177,14 +2261,17 @@ def admin_newsletter_edit(newsletter_id: int):
             new_status = "published"
         elif action == "unpublish":
             new_status = "draft"
+        newly_published = action == "publish" and item.get("status") != "published"
         auth.update_newsletter(
             newsletter_id,
             title=title, subtitle=subtitle,
             body_md=body_md, body_html=body_html,
             status=new_status,
         )
-        if action == "publish":
-            flash("Newsletter published.", "info")
+        if newly_published:
+            _announce_newsletter(auth.get_newsletter(newsletter_id))
+        elif action == "publish":
+            flash("Newsletter saved.", "info")
         elif action == "unpublish":
             flash("Reverted to draft.", "info")
         else:
@@ -2328,7 +2415,16 @@ def admin_video_upload():
     # H.264 MP4 in the background. The original file stays in place until
     # the transcode finishes, then gets archived under static/videos/originals/.
     video_transcode.maybe_transcode_async(target, directory)
-    flash(f"Uploaded {os.path.basename(target)}.", "info")
+    filename = os.path.basename(target)
+    link = mailer.public_base_url() + url_for("videos")
+    _flash_delivery(mailer.notify_subscribers(
+        subject=f"New video: {filename}",
+        text=f"A new video is on RITDorg: {filename}\n\n{link}\n",
+        html_body=(
+            f"<p>A new video is on RITDorg: <strong>{html_lib.escape(filename)}</strong></p>"
+            f'<p><a href="{html_lib.escape(link)}">Watch it</a></p>'
+        ),
+    ), posted="Video posted")
     return redirect(url_for("admin_videos"))
 
 
@@ -2413,7 +2509,20 @@ def _save_admin_page(slug: str, page=None):
     elif action not in {"save", "publish", "unpublish"}:
         abort(400)
     elif auth.set_page_content(slug, title, html, user_id, action=action, create=page is None):
-        flash({"save": "Draft saved.", "publish": "Page published.", "unpublish": "Page unpublished."}[action], "info")
+        newly_live = action == "publish" and not (page and page.get("published_at"))
+        if newly_live:
+            link = mailer.public_base_url() + _page_url(slug)
+            _flash_delivery(mailer.notify_subscribers(
+                subject=title,
+                text=f"{title}\n\n{link}\n",
+                html_body=(
+                    f"<h1>{html_lib.escape(title)}</h1>"
+                    f"{clean_page(html) or ''}"
+                    f'<p><a href="{html_lib.escape(link)}">Read it on RITDorg</a></p>'
+                ),
+            ), posted="Page published")
+        else:
+            flash({"save": "Draft saved.", "publish": "Page published.", "unpublish": "Page unpublished."}[action], "info")
         return redirect(url_for("admin_page_edit", slug=slug))
     else:
         flash("Could not save the page. Check that the slug is available.", "error")

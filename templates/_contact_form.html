@@ -1,0 +1,16 @@
+<form class="contact-form" method="post" action="{{ url_for('contact') }}">
+    <h2>Write to us</h2>
+    <p>Your email is added to the same list that receives newsletters, new studies, and new videos.</p>
+    {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for category, message in messages %}
+        <p class="flash-note flash-note-{{ category }}">{{ message }}</p>
+        {% endfor %}
+    {% endwith %}
+    <label for="contactName">Name</label>
+    <input id="contactName" name="name" type="text" maxlength="120" autocomplete="name">
+    <label for="contactEmail">Email</label>
+    <input id="contactEmail" name="email" type="email" required maxlength="254" autocomplete="email">
+    <label for="contactMessage">Message</label>
+    <textarea id="contactMessage" name="message" required maxlength="5000" rows="6"></textarea>
+    <button type="submit">Send message</button>
+</form>

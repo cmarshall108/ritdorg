@@ -79,6 +79,9 @@
             <article class="page-content">
                 {% if preview %}<p><strong>Draft preview</strong></p>{% endif %}
                 {{ page.body_html|safe }}
+                {% if page.slug == 'contact' %}
+                {% include '_contact_form.html' %}
+                {% endif %}
             </article>
         </div>
     </main>

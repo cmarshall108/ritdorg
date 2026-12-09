@@ -174,6 +174,56 @@ class CoreAPITestCase(unittest.TestCase):
         admin.post(edit, data={"title": "Updated headline", "body_md": "Latest issue"})
         self.assertIn(b"Updated headline", self.client.get(public).data)
 
+    def test_publishing_emails_subscribers_and_contact_joins_the_same_list(self):
+        _auth.get_or_create_user("reader@example.com")
+        _auth.get_or_create_user("quiet@example.com")
+        _auth.set_mail_opt_out("quiet@example.com", True)
+        admin = app.test_client()
+        with admin.session_transaction() as session:
+            session[_auth.ADMIN_SESSION_KEY] = True
+        with patch.object(appmod.mailer, "notify_subscribers", return_value={"sent": 1, "failed": 0, "skipped": False}) as notify, \
+                patch.object(appmod.mailer, "send_to_office", return_value={"sent": 1, "failed": 0, "skipped": False}) as office:
+            admin.post("/admin/newsletters/new", data={
+                "title": "Mailing list bulletin", "body_md": "Hello readers", "action": "publish",
+            })
+            self.assertEqual(notify.call_count, 1)
+            self.assertIn("Mailing list bulletin", notify.call_args.kwargs["subject"])
+            self.assertIn("reader@example.com", _auth.list_subscriber_emails())
+            self.assertNotIn("quiet@example.com", _auth.list_subscriber_emails())
+
+            edit = admin.post("/admin/newsletters/new", data={
+                "title": "Draft only", "body_md": "Not yet", "action": "save",
+            }).location
+            admin.post(edit, data={"title": "Draft only", "body_md": "Still a draft", "action": "save"})
+            self.assertEqual(notify.call_count, 1)
+            admin.post(edit, data={"title": "Draft only", "body_md": "Now live", "action": "publish"})
+            self.assertEqual(notify.call_count, 2)
+            admin.post(edit, data={"title": "Draft only", "body_md": "Edited live", "action": "publish"})
+            self.assertEqual(notify.call_count, 2)
+
+            admin.post("/admin/pages/new", data={
+                "slug": "study-note", "title": "A new study",
+                "body_html": "<p>Fresh teaching</p>", "action": "publish",
+            })
+            self.assertEqual(notify.call_count, 3)
+            admin.post("/admin/pages/study-note", data={
+                "title": "A new study", "body_html": "<p>Typo fix</p>", "action": "publish",
+            })
+            self.assertEqual(notify.call_count, 3)
+
+            self.assertEqual(self.client.post("/contact", data={
+                "name": "Ada", "email": "ada@example.com", "message": "Peace to you",
+            }).status_code, 302)
+            office.assert_called_once()
+            self.assertEqual(office.call_args.kwargs["reply_to"], "ada@example.com")
+            self.assertIn("ada@example.com", _auth.list_subscriber_emails())
+
+        token = appmod.mailer.unsubscribe_token("ada@example.com")
+        page = self.client.get(f"/email/unsubscribe?email=ada@example.com&token={token}")
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn("ada@example.com", _auth.list_subscriber_emails())
+        self.assertIn(b"not valid", self.client.get("/email/unsubscribe?email=ada@example.com&token=nope").data)
+
     def test_admin_video_upload_preserves_existing_files_and_original_extensions(self):
         admin = app.test_client()
         with admin.session_transaction() as session:
